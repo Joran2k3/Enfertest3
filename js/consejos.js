@@ -1,4 +1,4 @@
-// Consejos del asistente de estudio · uno distinto cada día por asignatura
+// Consejos del asistente de estudio · salen al azar
 window.CONSEJOS = {
   general: [
     'Con "3 mal quitan 1 bien", si dudas entre 2 o 3 opciones, contestar te sale a cuenta. Si no descartas ninguna en un test de 4 opciones, responder o dejar en blanco da lo mismo de media.',
@@ -7,7 +7,47 @@ window.CONSEJOS = {
     'Después de un simulacro, entra en "Mis fallos" el mismo día. Es cuando más se aprende de un error.',
     'Lee el enunciado entero antes de mirar las opciones. Las palabras NO, EXCEPTO o FALSA cambian la pregunta.',
     'Si una pregunta te ha costado, no pases a la siguiente sin leer la explicación.',
-    'Duerme bien la semana del examen: el sueño consolida lo que has estudiado durante el día.'
+    'Duerme bien la semana del examen: el sueño consolida lo que has estudiado durante el día.',
+    'Técnica Pomodoro: 25 minutos concentrado y 5 de descanso. Cada 4 rondas, un descanso largo.',
+    'Pon el móvil en "No molestar" mientras haces un simulacro: así entrenas también la concentración del examen real.',
+    'Explícale un tema en voz alta a alguien (o a tu almohada). Si te atascas, ahí tienes lo que no dominas.',
+    'Intercala asignaturas en la misma tarde: mezclar temas cuesta un poco más, pero se recuerda mejor.',
+    'Antes de releer apuntes, intenta escribir de memoria lo que recuerdas del tema. Recordar fija más que releer.',
+    'Haz tus propios esquemas: una hoja por tema con lo imprescindible. La víspera del examen solo repasas esas hojas.',
+    'Las reglas mnemotécnicas funcionan: inventa frases absurdas, cuanto más raras mejor se recuerdan.',
+    'Cuando aciertes de chiripa, cuéntalo como fallo y repásalo. Un acierto por suerte no es saberlo.',
+    'Gestiona el tiempo del examen: haz una primera vuelta contestando lo seguro y deja las dudosas para la segunda.',
+    'No cambies una respuesta en el último minuto salvo que encuentres un motivo claro. La primera intuición suele ser buena.',
+    'Desconfía de las opciones con "siempre" o "nunca": en ciencias de la salud casi todo tiene excepciones.',
+    'Si dos opciones dicen lo mismo con otras palabras, probablemente ninguna de las dos sea la correcta.',
+    'Cuando una opción es mucho más larga y precisa que las demás, suele ser la buena. No es infalible, pero es una pista.',
+    '"Todas son correctas" solo es cierta si puedes defender cada una de las otras. Con que una falle, descártala.',
+    'Bebe agua y come algo con azúcares lentos antes de estudiar: el cerebro gasta mucha energía.',
+    'Mueve el cuerpo: 10 minutos andando entre bloques de estudio mejoran la atención del siguiente bloque.',
+    'Estudia siempre en el mismo sitio y a la misma hora. Tu cerebro aprende a entrar en "modo estudio" antes.',
+    'La noche antes del examen, repaso ligero y a dormir. Una noche sin dormir resta más de lo que suma.',
+    'Calcula tu nota con penalización en cada simulacro: así sabes cuánto riesgo puedes asumir el día del examen.',
+    'Si llevas más de 5 minutos con la misma pregunta en casa, mira la explicación. El tiempo es mejor invertirlo en repasar.',
+    'Repasa en el bus o en la cola con las flashcards. 5 minutos sueltos al día suman horas al mes.',
+    'Ponte metas pequeñas: "hoy, 20 tarjetas y un repaso rápido" se cumple; "hoy, todo Clínica" no.',
+    'Celebra las rachas. Un pequeño premio al cumplir 7 días seguidos ayuda a mantener el hábito.',
+    'Si un tema te aburre, empieza la sesión por él, cuando estás más fresco. Lo fácil déjalo para el final.',
+    'Relaciona lo que estudias con casos de las prácticas. Un paciente real se recuerda mejor que una lista.',
+    'Haz dibujos: un corazón con sus válvulas o el ciclo menstrual con sus hormonas se recuerdan mejor que en texto.',
+    'Estudia en grupo de vez en cuando: preguntaros unos a otros es como un simulacro, pero más divertido.',
+    'Los temas con más peso en el examen merecen más horas. Mira en "Mi progreso" qué temas tienen más preguntas.',
+    'Tus fallos repetidos son oro: si fallas la misma pregunta dos veces, escríbela a mano en una hoja de "trampas".',
+    'Si te bloqueas en el examen, respira hondo 3 veces y pasa a la siguiente. Vuelve luego con la cabeza fría.',
+    'Lee las preguntas de la mitad hacia el final con la misma atención que las primeras: el cansancio provoca fallos tontos.',
+    'Marca en el examen las preguntas dudosas para repasarlas al final si te sobra tiempo.',
+    'No compares tu progreso con el de otros: compáralo con tu nota de la semana pasada.',
+    'Varía los modos: el simulacro mide, el repaso entrena, las flashcards fijan y "Mis fallos" corrige.',
+    'Si una asignatura lleva días sin tocar, dedícale aunque sea un repaso rápido para no perder el hilo.',
+    'Al acabar cada tema, haz su test por tema antes de pasar al siguiente. Así detectas lagunas a tiempo.',
+    'Las siglas son trampas típicas: asegúrate de saber qué significa cada una (AINE, ISRS, IAM, ACV, ETS...).',
+    'Fíjate en las unidades y cifras: dosis, semanas de gestación, días y porcentajes son preguntas fáciles de puntuar.',
+    'Una semana antes del examen, haz al menos dos simulacros completos con tiempo para coger ritmo.',
+    'Descansa de verdad: un día a la semana sin estudiar ayuda a rendir más el resto de días.'
   ],
   psiquiatria: [
     'Psiquiatría pregunta mucho por autores e historia: Pinel (liberación de los enfermos), Kraepelin (demencia precoz), Bleuler (esquizofrenia), Linda Richards (1ª enfermera psiquiátrica).',
@@ -16,7 +56,12 @@ window.CONSEJOS = {
     'En fármacos, quédate con lo gordo: clozapina y agranulocitosis, litio y niveles, ISRS + IRSN y síndrome serotoninérgico, tiamina antes que glucosa.',
     'Las fases del sueño salen seguro: N2 tiene husos y complejos K, N3 ondas delta, REM atonía con actividad cerebral de vigilia.',
     'En el protocolo de suicidio memoriza los niveles de supervisión y la cita con el ESM en menos de 7 días tras el alta.',
-    'Tipos de relación: simétrica (iguales) frente a asimétrica (autoridad), y autocentrada frente a heterocentrada. Suele caer con un ejemplo práctico.'
+    'Tipos de relación: simétrica (iguales) frente a asimétrica (autoridad), y autocentrada frente a heterocentrada. Suele caer con un ejemplo práctico.',
+    'Ansiolíticos: las benzodiacepinas generan tolerancia y dependencia; su antídoto es el flumazenilo.',
+    'El síndrome neuroléptico maligno (fiebre, rigidez, alteración de la consciencia) es una urgencia de los antipsicóticos.',
+    'La terapia cognitivo-conductual trabaja pensamientos automáticos y conductas; es de elección en depresión y ansiedad.',
+    'Delirium tremens: aparece a los 2-3 días de dejar el alcohol, con alucinaciones visuales y riesgo vital.',
+    'En el TDAH, recuerda los tres grupos de síntomas: inatención, hiperactividad e impulsividad.'
   ],
   etica: [
     'Ética tiene 5 opciones: si descartas 2 y dudas entre 3, contestar compensa. Con 5 opciones a ciegas, mejor en blanco.',
@@ -25,7 +70,12 @@ window.CONSEJOS = {
     'Principios bioéticos: primer nivel justicia y no maleficencia; segundo nivel autonomía y beneficencia.',
     'En confidencialidad y secreto, fíjate en las excepciones legales al deber de secreto: son las preguntas trampa.',
     'Consentimiento informado: por regla general verbal; por escrito en cirugía, procedimientos invasivos y riesgos notorios.',
-    'Las 3R de la experimentación animal: reemplazo, reducción y refinamiento.'
+    'Las 3R de la experimentación animal: reemplazo, reducción y refinamiento.',
+    'Los cuatro principios de la bioética: autonomía, beneficencia, no maleficencia y justicia. Sitúa cada caso en uno.',
+    'El consentimiento informado es, por regla general, verbal; por escrito en intervención quirúrgica, procedimientos invasivos y riesgos notables.',
+    'El Informe Belmont (1979) fija los principios de la investigación con seres humanos; Núremberg (1947) nace tras los juicios a médicos nazis.',
+    'Diferencia eutanasia, suicidio asistido y sedación paliativa: la intención y quién realiza el acto son la clave.',
+    'El secreto profesional tiene excepciones legales: riesgo para terceros, enfermedades de declaración obligatoria y requerimiento judicial.'
   ],
   obstetricia: [
     'Obstetricia es el examen más largo (60 preguntas): haz simulacros completos para entrenar la concentración.',
@@ -34,7 +84,12 @@ window.CONSEJOS = {
     'Repasa los métodos anticonceptivos con su índice de Pearl y sus contraindicaciones.',
     'En el parto, ordena los periodos (dilatación, expulsivo, alumbramiento) y lo que hace la enfermera en cada uno.',
     'Puerperio: involución uterina, loquios y signos de alarma son preguntas muy repetidas.',
-    'Las ITS se preguntan por agente, síntoma típico y tratamiento. Haz una tabla con las tres columnas.'
+    'Las ITS se preguntan por agente, síntoma típico y tratamiento. Haz una tabla con las tres columnas.',
+    'Regla de Naegele: fecha probable de parto = primer día de la última regla + 7 días - 3 meses + 1 año.',
+    'Fases del parto: dilatación, expulsivo y alumbramiento. El alumbramiento termina con la salida de la placenta.',
+    'En el puerperio, los loquios pasan de rojos (rubra) a serosos y luego blancos (alba).',
+    'El test de Apgar valora 5 parámetros al minuto 1 y 5: frecuencia cardíaca, respiración, tono, reflejos y color.',
+    'En el ciclo menstrual, el pico de LH desencadena la ovulación hacia el día 14 de un ciclo de 28 días.'
   ],
   clinica_iii: [
     'Clínica III tiene 80 preguntas: reparte el estudio por bloques (neuro, cardio y endocrino) y no dejes ninguno atrás.',
@@ -43,7 +98,12 @@ window.CONSEJOS = {
     'Arritmias: aprende a reconocer cada bloqueo AV por el PR. Mobitz I alarga el PR, Mobitz II no avisa y el de 3er grado disocia P y QRS.',
     'Digoxina: pulso apical 1 minuto antes de darla y vigilar el potasio. Es pregunta de enfermería clásica.',
     'Tiroides: hiper (Graves, intolerancia al calor, exoftalmos) frente a hipo (Hashimoto, mixedema). La levotiroxina, en ayunas.',
-    'Los temas sin apuntes (meningitis, endocarditis, IC, diabetes, suprarrenales) llevan preguntas provisionales: complétalos con tus apuntes de clase.'
+    'Los temas sin apuntes (meningitis, endocarditis, IC, diabetes, suprarrenales) llevan preguntas provisionales: complétalos con tus apuntes de clase.',
+    'Escala de Glasgow: ocular 1-4, verbal 1-5, motora 1-6. Un 8 o menos indica coma y suele requerir proteger la vía aérea.',
+    'Ictus: aplica el "código ictus" y recuerda la ventana de la fibrinólisis (4,5 horas desde el inicio).',
+    'Insuficiencia cardíaca izquierda da clínica pulmonar (disnea, crepitantes); la derecha, congestión sistémica (edemas, ingurgitación yugular).',
+    'Hipoglucemia: si está consciente, 15 g de hidratos de absorción rápida y control en 15 minutos.',
+    'En el IAM, la troponina es el marcador más específico; el ECG con elevación del ST cambia el tratamiento.'
   ],
   gestion: [
     'Gestión pregunta mucho por autores: Taylor (administración científica), Fayol (proceso administrativo), Weber (burocracia), Mayo (Hawthorne).',
@@ -52,6 +112,11 @@ window.CONSEJOS = {
     'Distingue eficacia (ideal), efectividad (real) y eficiencia (coste). Cae casi siempre.',
     'GRD clasifica por isoconsumo, CMBD por isodiagnóstico y APACHE por isogravedad.',
     'Seguridad del paciente: evento adverso frente a incidente sin daño, y el modelo del queso suizo de Reason.',
-    'Necesidades de Bradshaw: normativa, percibida, expresada y comparativa. Asocia cada una a un ejemplo.'
+    'Necesidades de Bradshaw: normativa, percibida, expresada y comparativa. Asocia cada una a un ejemplo.',
+    'Planificación: normativa (qué hacer), estratégica (largo plazo), táctica (medio) y operativa (corto plazo).',
+    'Ciclo de mejora continua PDCA de Deming: planificar, hacer, verificar y actuar.',
+    'Donabedian evalúa la calidad en tres dimensiones: estructura, proceso y resultado.',
+    'Eficacia es conseguir el resultado en condiciones ideales; efectividad, en condiciones reales; eficiencia, con el menor coste.',
+    'Modelos sanitarios: Beveridge (impuestos, como España), Bismarck (cotizaciones) y modelo liberal o de mercado (EE. UU.).'
   ]
 };

@@ -237,47 +237,190 @@
   }
 
   // ---------- ASISTENTE ----------
+  // Consejo al azar (sin repetir el último) de la asignatura o general
+  let ultimoConsejo = '';
   function consejoDe(id) {
-    const list = (window.CONSEJOS && (CONSEJOS[id] || CONSEJOS.general)) || [];
-    return list.length ? list[(hoy() + (id ? id.length : 0)) % list.length] : '';
+    const C = window.CONSEJOS || {};
+    let list = id && C[id] ? C[id].concat(C.general || []) : (C.general || []);
+    if (id && C[id] && Math.random() < 0.6) list = C[id]; // más peso a los de la asignatura
+    if (!list.length) return '';
+    let c; do { c = list[Math.floor(Math.random() * list.length)]; } while (list.length > 1 && c === ultimoConsejo);
+    return (ultimoConsejo = c);
   }
+
+  // ---------- SEGUIMIENTO (todo en este dispositivo) ----------
+  // act[día][asig][modo] = preguntas/tarjetas hechas · horas[h] = sesiones a esa hora
+  function registrar(asig, modo, n = 1) {
+    const d = hoy(), act = Store.data.act ??= {};
+    const a = ((act[d] ??= {})[asig] ??= {});
+    a[modo] = (a[modo] || 0) + n;
+    const h = new Date().getHours(), hs = Store.data.horas ??= Array(24).fill(0);
+    hs[h]++;
+  }
+  const MODOS_TXT = { simulacro: 'simulacros', repaso: 'repasos rápidos', fallos: 'repaso de fallos', nuevas: 'preguntas sin ver', tema: 'tests por tema', anki: 'Anki', flash: 'flashcards', diario: 'retos diarios' };
+  function seguimiento() {
+    const ids = Object.keys(ASIGNATURAS), act = Store.data.act || {}, d0 = hoy();
+    const suma = (desde, hasta, filtro = () => true) => {
+      let n = 0;
+      for (let d = desde; d <= hasta; d++) for (const [a, ms] of Object.entries(act[d] || {})) for (const [m, v] of Object.entries(ms)) if (filtro(a, m)) n += v;
+      return n;
+    };
+    const porAsig = ids.map(id => {
+      const subj = Store.subj(id);
+      let ultimo = -1;
+      for (const d of Object.keys(act)) if (act[d][id] && +d > ultimo) ultimo = +d;
+      subj.attempts.forEach(a => { const dd = Math.floor((a.date - new Date(a.date).getTimezoneOffset() * 6e4) / 864e5); if (dd > ultimo) ultimo = dd; });
+      const sims = subj.attempts.filter(a => a.mode === 'simulacro');
+      const media = arr => arr.length ? arr.reduce((x, y) => x + y.score, 0) / arr.length : null;
+      const ult3 = media(sims.slice(-3)), prev3 = media(sims.slice(-6, -3));
+      const resp = Object.values(subj.q).reduce((m, r) => m + r.ok + r.w, 0), ok = Object.values(subj.q).reduce((m, r) => m + r.ok, 0);
+      return { id, n14: suma(d0 - 13, d0, a => a === id), dias: ultimo < 0 ? null : d0 - ultimo, ult3, prev3, nSims: sims.length, acierto: resp ? ok / resp : null, resp };
+    });
+    // temas flojos: % de acierto con al menos 5 respuestas
+    const temas = [];
+    for (const id of ids) {
+      const st = Store.subj(id).q, por = {};
+      preguntasDe(id).forEach(q => { const r = st[q.id]; if (!r || !q.t) return; const x = por[q.t] ??= { ok: 0, n: 0 }; x.ok += r.ok; x.n += r.ok + r.w; });
+      for (const [t, x] of Object.entries(por)) if (x.n >= 5) temas.push({ id, t, pct: x.ok / x.n, n: x.n, nombre: temasDe(id)[+t - 1] || `Tema ${t}` });
+    }
+    temas.sort((a, b) => a.pct - b.pct);
+    const modos = {};
+    for (const d of Object.keys(act)) for (const ms of Object.values(act[d])) for (const [m, v] of Object.entries(ms)) modos[m] = (modos[m] || 0) + v;
+    const hs = Store.data.horas || [];
+    const hMax = hs.length ? hs.indexOf(Math.max(...hs)) : -1;
+    return {
+      porAsig, temas, modos,
+      semana: suma(d0 - 6, d0), semanaPrev: suma(d0 - 13, d0 - 7),
+      hora: hMax >= 0 && hs[hMax] >= 3 ? hMax : null,
+      total: Object.values(modos).reduce((a, b) => a + b, 0)
+    };
+  }
+  const franja = h => h < 6 ? 'de madrugada 🦉' : h < 13 ? 'por la mañana ☀️' : h < 16 ? 'a mediodía' : h < 21 ? 'por la tarde' : 'por la noche 🌙';
+
   function asistente() {
-    const msgs = [], r = rachas();
-    const ids = Object.keys(ASIGNATURAS);
+    const msgs = [], r = rachas(), ids = Object.keys(ASIGNATURAS), S = seguimiento();
+    const nom = id => ASIGNATURAS[id].nombre;
+    const irA = (id, modo) => () => { state.subject = id; startTest(id, modo); };
+    // 1. Reto diario pendiente
+    const sinReto = ids.filter(id => !miDiario(id));
+    if (Object.keys(Store.data.days).length && sinReto.length && sinReto.length < ids.length + 1 && Math.random() < 0.5)
+      msgs.push({ p: 2, txt: `El reto diario de ${nom(sinReto[0])} sigue abierto. 20 preguntas contra el resto de la clase. 🥇`, btn: 'Ir al reto', act: () => go('ranking', { rk: { asig: sinReto[0], tipo: 'dia', off: 0 }, subject: null }, false) });
+    // 2. Anki pendiente
     const pend = ids.map(id => ({ id, n: ankiEstado(id).pend.length })).filter(x => x.n).sort((a, b) => b.n - a.n);
-    const hechosHoy = ids.filter(id => miDiario(id));
-    if (Object.keys(Store.data.days).length && hechosHoy.length < ids.length && new Date().getDate() % 2 === 0) {
-      const sig = ids.find(id => !miDiario(id));
-      msgs.push({ txt: `El reto diario de ${ASIGNATURAS[sig].nombre} sigue abierto. 20 preguntas contra el resto de la clase. 🥇`, btn: 'Ir al reto', act: () => go('ranking', { rk: { asig: sig, tipo: 'dia', off: 0 }, subject: null }, false) });
+    if (pend.length) msgs.push({ p: 4, txt: `Tienes <b>${pend[0].n} tarjetas</b> pendientes de ${nom(pend[0].id)}. Con 10 minutos las quitas.`, btn: 'Repasar', act: () => startAnki(pend[0].id) });
+    // 3. Asignatura abandonada
+    const olvidada = S.porAsig.filter(x => x.dias !== null && x.dias >= 5).sort((a, b) => b.dias - a.dias)[0];
+    if (olvidada) msgs.push({ p: 5, txt: `Hace <b>${olvidada.dias} días</b> que no tocas ${nom(olvidada.id)}. Un repaso rápido para no perder el hilo.`, btn: 'Repaso', act: irA(olvidada.id, 'repaso') });
+    // 4. Desequilibrio: lo que más y lo que menos tocas
+    const activos = S.porAsig.filter(x => x.n14 > 0).sort((a, b) => b.n14 - a.n14);
+    if (activos.length >= 2 && activos[0].n14 > 3 * (S.porAsig.slice().sort((a, b) => a.n14 - b.n14)[0].n14 + 5)) {
+      const menos = S.porAsig.slice().sort((a, b) => a.n14 - b.n14)[0];
+      msgs.push({ p: 3, txt: `Estas dos semanas le has dado caña a <b>${nom(activos[0].id)}</b> (${activos[0].n14}), pero ${nom(menos.id)} se queda atrás (${menos.n14}). ¿Equilibramos?`, btn: `Ir a ${nom(menos.id).split(' ')[0]}`, act: () => go('subject', { subject: menos.id }) });
     }
-    if (pend.length) msgs.push({ txt: `Tienes <b>${pend[0].n} tarjetas</b> pendientes de ${ASIGNATURAS[pend[0].id].nombre}. Con 10 minutos las quitas.`, btn: 'Repasar', act: () => startAnki(pend[0].id) });
-    const sinEmpezar = ids.filter(id => !Store.subj(id).attempts.length);
+    // 5. Tema más flojo
+    const flojo = S.temas.find(t => t.pct < 0.6);
+    if (flojo) msgs.push({ p: 4, txt: `Tu tema más flojo es <b>${esc(flojo.nombre)}</b> (${nom(flojo.id)}): aciertas un ${Math.round(flojo.pct * 100)} %. Un test de ese tema te vendrá bien.`, btn: 'Test del tema', act: () => { state.subject = flojo.id; startTest(flojo.id, 'tema', flojo.t); } });
+    // 6. Fallos acumulados
     const fallos = ids.map(id => ({ id, n: dominio(id).fallos })).filter(x => x.n >= 5).sort((a, b) => b.n - a.n);
-    if (fallos.length) msgs.push({ txt: `Te quedan <b>${fallos[0].n} fallos</b> en ${ASIGNATURAS[fallos[0].id].nombre}. Repasarlos es lo que más sube la nota.`, btn: 'Mis fallos', act: () => { state.subject = fallos[0].id; startTest(fallos[0].id, 'fallos'); } });
-    if (sinEmpezar.length && sinEmpezar.length < ids.length) msgs.push({ txt: `Aún no has empezado ${ASIGNATURAS[sinEmpezar[0]].nombre}. ¿Un repaso rápido de 20 preguntas para romper el hielo?`, btn: 'Empezar', act: () => { state.subject = sinEmpezar[0]; startTest(sinEmpezar[0], 'repaso'); } });
-    const conSims = ids.map(id => { const s = Store.subj(id).attempts.filter(a => a.mode === 'simulacro'); return { id, s }; }).filter(x => x.s.length);
-    if (conSims.length > 1) {
-      const peor = conSims.map(x => ({ id: x.id, m: x.s.slice(-3).reduce((a, b) => a + b.score, 0) / Math.min(3, x.s.length) })).sort((a, b) => a.m - b.m)[0];
-      if (peor.m < ASIGNATURAS[peor.id].aprobado) msgs.push({ txt: `${ASIGNATURAS[peor.id].nombre} es tu asignatura más floja (media ${fmtNota(peor.m)}). Dale prioridad esta semana.` });
+    if (fallos.length) msgs.push({ p: 3, txt: `Te quedan <b>${fallos[0].n} fallos</b> en ${nom(fallos[0].id)}. Repasarlos es lo que más sube la nota.`, btn: 'Mis fallos', act: irA(fallos[0].id, 'fallos') });
+    // 7. Tendencia de simulacros
+    for (const x of S.porAsig) {
+      if (x.ult3 === null || x.prev3 === null) continue;
+      const dif = x.ult3 - x.prev3;
+      if (dif >= 0.75) msgs.push({ p: 2, txt: `📈 En ${nom(x.id)} tu media de simulacros ha subido <b>${fmtNota(dif)} puntos</b>. ¡Se nota el trabajo!` });
+      else if (dif <= -0.75) msgs.push({ p: 4, txt: `📉 En ${nom(x.id)} tu media de simulacros ha bajado ${fmtNota(-dif)} puntos. Repasa tus fallos antes del siguiente.`, btn: 'Mis fallos', act: irA(x.id, 'fallos') });
     }
+    // 8. Modos que nunca usa
+    if (S.total > 60) {
+      if (!S.modos.anki && !Object.keys(Store.data.srs).length) msgs.push({ p: 1, txt: 'Aún no has probado el modo <b>Anki</b>: te pregunta cada tarjeta justo antes de que la olvides.', btn: 'Probar', act: () => go('estudiar') });
+      else if (!S.modos.simulacro && !ids.some(id => Store.subj(id).attempts.some(a => a.mode === 'simulacro'))) msgs.push({ p: 2, txt: 'Mucho repaso, pero ningún <b>simulacro</b> todavía. Haz uno para saber de verdad cómo vas.' });
+    }
+    // 9. Sin empezar
+    const sinEmpezar = ids.filter(id => !Store.subj(id).attempts.length && !S.porAsig.find(x => x.id === id).n14);
+    if (sinEmpezar.length && sinEmpezar.length < ids.length) msgs.push({ p: 2, txt: `Aún no has empezado ${nom(sinEmpezar[0])}. ¿Un repaso rápido de 20 preguntas para romper el hielo?`, btn: 'Empezar', act: irA(sinEmpezar[0], 'repaso') });
+    // 10. Semana
+    if (S.semana && S.semanaPrev && S.semana > S.semanaPrev * 1.2) msgs.push({ p: 1, txt: `Esta semana llevas <b>${S.semana}</b> preguntas y tarjetas, más que la anterior (${S.semanaPrev}). 💪` });
+
+    // Ordenar por prioridad con un poco de azar para que no salga siempre lo mismo
+    msgs.forEach(m => m.s = m.p + Math.random() * 1.5);
+    msgs.sort((a, b) => b.s - a.s);
+
     let saludo;
-    if (!Object.keys(Store.data.days).length) saludo = '¡Hola! Empieza por un repaso rápido o por las tarjetas de la asignatura que más te cueste.';
+    if (!Object.keys(Store.data.days).length) saludo = '¡Hola! Soy tu asistente. Empieza por un repaso rápido o por las tarjetas de la asignatura que más te cueste y te iré guiando.';
     else if (r.actual >= 2 && !r.hoy) saludo = `Llevas <b>${r.actual} días</b> seguidos estudiando. ¡No rompas la racha hoy! 🔥`;
     else if (r.hoy) saludo = r.actual >= 3 ? `¡${r.actual} días seguidos! Vas como un tiro. 🔥` : 'Buen trabajo hoy. Cada día suma.';
     else saludo = 'Hoy aún no has estudiado. Con un repaso de 10 minutos ya cuenta.';
-    return { saludo, msgs: msgs.slice(0, 2), consejo: consejoDe(state.subject || 'general') };
+    if (S.hora !== null && Math.random() < 0.35) saludo += ` Sueles estudiar ${franja(S.hora)}.`;
+    return { saludo, msgs: msgs.slice(0, 3), consejo: consejoDe(state.subject) };
   }
   function asistenteHTML() {
-    const a = asistente();
+    const a = state.asis = asistente();
     return `<section class="card assistant">
       <div class="assistant-head"><span class="assistant-avatar">🩺</span><div><strong>Tu asistente</strong><p>${a.saludo}</p></div></div>
       ${a.msgs.map((m, i) => `<div class="assistant-msg"><p>${m.txt}</p>${m.btn ? `<button class="btn primary sm" data-asis="${i}">${m.btn}</button>` : ''}</div>`).join('')}
-      ${a.consejo ? `<p class="assistant-tip">💡 ${esc(a.consejo)}</p>` : ''}
+      ${a.consejo ? `<p class="assistant-tip"><span id="tip-txt">💡 ${esc(a.consejo)}</span> <button class="link-btn" id="btn-tip">Otro consejo ↻</button></p>` : ''}
+      <button class="btn outline full sm" id="btn-seg">📊 Ver mi seguimiento</button>
     </section>`;
   }
   function bindAsistente() {
-    const a = asistente();
+    const a = state.asis;
     app().querySelectorAll('[data-asis]').forEach(b => b.onclick = () => a.msgs[+b.dataset.asis].act());
+    $('#btn-tip')?.addEventListener('click', () => { $('#tip-txt').textContent = '💡 ' + consejoDe(state.subject); });
+    $('#btn-seg')?.addEventListener('click', () => go('seguimiento'));
+  }
+
+  // Comentario del asistente al terminar un test
+  function comentarioTest(t, r) {
+    const cfg = ASIGNATURAS[t.subject], prev = Store.subj(t.subject).attempts.filter(a => a.mode === t.mode && a !== r);
+    const frases = [];
+    const ant = prev[prev.length - 1];
+    if (ant) {
+      const dif = r.score - ant.score;
+      if (dif >= 0.5) frases.push(`Has mejorado <b>${fmtNota(dif)} puntos</b> respecto a tu anterior ${MODE_NAMES[t.mode].toLowerCase()}. 👏`);
+      else if (dif <= -0.5) frases.push(`Has bajado ${fmtNota(-dif)} puntos respecto a la última vez. Pasa por tus fallos y verás cómo remonta.`);
+      else frases.push('Muy parecido a tu última vez: estás consolidando.');
+      if (ant.total === r.total && r.time && ant.time) {
+        const v = (r.time / r.total) - (ant.time / ant.total);
+        if (v < -5) frases.push(`Además vas más rápido: ${Math.round(-v)} s menos por pregunta.`);
+      }
+    } else frases.push(`Tu primer ${MODE_NAMES[t.mode].toLowerCase()} de ${cfg.nombre}. Ya tienes una referencia para mejorar.`);
+    // temas con más fallos en este test
+    const malTema = {};
+    t.questions.forEach((q, i) => { if (q.t && t.answers[i] !== null && t.answers[i] !== q.c) malTema[q.t] = (malTema[q.t] || 0) + 1; });
+    const peor = Object.entries(malTema).sort((a, b) => b[1] - a[1])[0];
+    if (peor && peor[1] >= 2) frases.push(`Donde más has fallado: <b>${esc(temasDe(t.subject)[+peor[0] - 1] || 'tema ' + peor[0])}</b> (${peor[1]} fallos).`);
+    if (r.blank > r.total * 0.25) frases.push(`Has dejado ${r.blank} en blanco. Recuerda: si descartas una opción, contestar suele compensar.`);
+    return frases.join(' ');
+  }
+
+  // Pantalla de seguimiento personal
+  function renderSeguimiento() {
+    const S = seguimiento(), ids = Object.keys(ASIGNATURAS);
+    const max = Math.max(1, ...S.porAsig.map(x => x.n14));
+    const modosOrd = Object.entries(S.modos).sort((a, b) => b[1] - a[1]);
+    const r = rachas();
+    const barra = x => { const c = ASIGNATURAS[x.id]; return `<div class="seg-row"><span>${c.icono} ${c.nombre.split(' ')[0]}</span><div class="seg-bar"><i style="width:${x.n14 / max * 100}%;background:${c.color}"></i></div><b>${x.n14}</b></div>`; };
+    app().innerHTML = `
+      <section class="streak-card card">
+        <div><b>${S.semana}</b><small>esta semana</small></div>
+        <div><b>${S.semanaPrev}</b><small>semana pasada</small></div>
+        <div><b>🔥 ${r.actual}</b><small>racha</small></div>
+      </section>
+      <div class="card"><h3>Lo que más y menos tocas</h3><p class="muted small">Preguntas y tarjetas de los últimos 14 días</p>${S.porAsig.slice().sort((a, b) => b.n14 - a.n14).map(barra).join('')}</div>
+      <div class="card"><h3>Cómo vas en cada asignatura</h3>
+        ${S.porAsig.map(x => { const c = ASIGNATURAS[x.id]; const tend = x.ult3 !== null && x.prev3 !== null ? (x.ult3 - x.prev3 >= 0.25 ? ' 📈' : x.ult3 - x.prev3 <= -0.25 ? ' 📉' : ' ➡️') : '';
+          return `<div class="seg-asig"><strong>${c.icono} ${c.nombre}</strong><small>${x.acierto !== null ? `${Math.round(x.acierto * 100)} % de acierto · ` : ''}${x.nSims ? `media simulacros ${fmtNota(x.ult3)}${tend}` : 'sin simulacros'} · ${x.dias === null ? 'sin empezar' : x.dias === 0 ? 'hoy' : x.dias === 1 ? 'ayer' : `hace ${x.dias} días`}</small></div>`; }).join('')}
+      </div>
+      <div class="card"><h3>Temas que más te cuestan</h3>
+        ${S.temas.length ? S.temas.slice(0, 5).map(t => `<button class="seg-tema" data-tt="${t.id}|${t.t}"><span>${ASIGNATURAS[t.id].icono} ${esc(t.nombre)}</span><b class="${t.pct < 0.5 ? 'ko' : t.pct < 0.7 ? '' : 'ok'}">${Math.round(t.pct * 100)} %</b></button>`).join('') : '<p class="muted">Responde algunas preguntas más y te diré qué temas reforzar.</p>'}
+      </div>
+      <div class="card"><h3>Tus hábitos</h3>
+        ${modosOrd.length ? `<p>Tu modo favorito: <b>${MODOS_TXT[modosOrd[0][0]] || modosOrd[0][0]}</b>.${modosOrd.length > 1 ? ` El que menos usas: ${MODOS_TXT[modosOrd[modosOrd.length - 1][0]] || modosOrd[modosOrd.length - 1][0]}.` : ''}</p>` : '<p class="muted">Aún no hay datos.</p>'}
+        ${S.hora !== null ? `<p>Sueles estudiar <b>${franja(S.hora)}</b> (sobre las ${S.hora}:00).</p>` : ''}
+        <p>Mejor racha: <b>${r.mejor} día${r.mejor === 1 ? "" : "s"}</b>.</p>
+      </div>
+      <p class="muted small center">Todo esto se calcula y se guarda solo en tu móvil.</p>`;
+    app().querySelectorAll('[data-tt]').forEach(b => b.onclick = () => { const [id, t] = b.dataset.tt.split('|'); state.subject = id; startTest(id, 'tema', t); });
   }
 
   // ---------- NAVEGACIÓN ----------
@@ -313,9 +456,10 @@
     $('#bottom-nav').classList.toggle('hidden', v === 'test' || v === 'flash');
     if (v === 'estudiar') $('#header-title').textContent = 'Estudiar';
     if (v === 'logros') $('#header-title').textContent = 'Logros';
+    if (v === 'seguimiento') $('#header-title').textContent = 'Mi seguimiento';
     if (['ranking', 'diariofin', 'ayer'].includes(v)) { $('#header-title').textContent = 'Reto diario'; document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === 'ranking')); }
     document.querySelectorAll('.nav-btn').forEach(b => { if (['deck', 'flash'].includes(v)) b.classList.toggle('active', b.dataset.view === 'estudiar'); });
-    ({ home: renderHome, subject: renderSubject, test: renderTest, results: renderResults, stats: renderStats, settings: renderSettings, soon: renderSoon, estudiar: renderEstudiar, deck: renderDeck, flash: renderFlash, logros: renderLogros, ranking: renderRanking, diariofin: renderDiarioFin, ayer: renderAyer })[v]();
+    ({ home: renderHome, subject: renderSubject, test: renderTest, results: renderResults, stats: renderStats, settings: renderSettings, soon: renderSoon, estudiar: renderEstudiar, deck: renderDeck, flash: renderFlash, logros: renderLogros, ranking: renderRanking, diariofin: renderDiarioFin, ayer: renderAyer, seguimiento: renderSeguimiento })[v]();
   }
 
   // ---------- INICIO ----------
@@ -447,10 +591,11 @@
           <span><strong>Mi progreso</strong><small>Historial de simulacros y dominio del temario</small></span>
         </button>
       </div>
-      <p class="assistant-tip card">💡 ${esc(consejoDe(id))}</p>
+      <p class="assistant-tip card"><span id="tip-txt">💡 ${esc(consejoDe(id))}</span> <button class="link-btn" id="btn-tip">Otro ↻</button></p>
       ${albumHTML(id)}
       <div id="modal-root"></div>`;
     bindStickers();
+    $('#btn-tip').onclick = () => { $('#tip-txt').textContent = '💡 ' + consejoDe(id); };
 
     app().querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
       const m = b.dataset.mode;
@@ -604,6 +749,7 @@
     const prevSims = subj.attempts.filter(a => a.mode === 'simulacro');
     attempt.record = t.mode === 'simulacro' && prevSims.length > 0 && score > Math.max(...prevSims.map(a => a.score));
     subj.attempts.push(attempt);
+    registrar(t.subject, t.mode, correct + wrong);
     marcarDia();
     Store.save();
     t.result = attempt;
@@ -627,6 +773,7 @@
         <div class="score ${pass ? 'pass' : 'fail'}"><span>${fmtNota(r.score)}</span><small>/10</small></div>
         ${r.record ? '<p class="record">🏆 ¡Nuevo récord personal!</p>' : ''}
         <p class="result-msg">${msg}</p>
+        <div class="assistant-msg asis-res"><span class="assistant-avatar sm">🩺</span><p>${comentarioTest(t, r)}</p></div>
         <div class="stat-grid">
           <div><b class="ok">${r.correct}</b><small>Aciertos</small></div>
           <div><b class="ko">${r.wrong}</b><small>Fallos</small></div>
@@ -795,7 +942,7 @@
       const r = +b.dataset.r, d = hoy();
       if (!srs) { const n = Store.data.ankiNew[f.subject]; Store.data.ankiNew[f.subject] = { day: d, n: (n && n.day === d ? n.n : 0) + 1 }; }
       Store.data.srs[c.id] = proximo(srs, r);
-      Store.data.reviews++; f.cont[r]++;
+      Store.data.reviews++; f.cont[r]++; registrar(f.subject, 'anki');
       if (r === 0) f.queue.splice(Math.min(f.idx + 4, f.queue.length), 0, c); // vuelve en esta sesión
       else f.done++;
       marcarDia(); Store.save();
@@ -803,7 +950,7 @@
     });
     app().querySelectorAll('[data-k]').forEach(b => b.onclick = () => {
       if (b.dataset.k === '1') f.sabia++; else { f.nosabia++; f.fallidas.push(c); }
-      Store.data.flashSeen++; marcarDia(); Store.save();
+      Store.data.flashSeen++; registrar(f.subject, 'flash'); marcarDia(); Store.save();
       f.idx++; f.flipped = false; renderFlash();
     });
   }
@@ -910,6 +1057,7 @@
     const tiempo = Math.min(DIARIO.limite, Math.max(10, t.seconds));
     const r = { aciertos, fallos, tiempo, puntos: Ranking.puntos(aciertos, fallos, tiempo), nombre: Store.data.nombre, enviado: false, fin: Date.now() };
     Store.data.diario[claveDiario(asig, t.dia)] = r;
+    registrar(asig, 'diario', aciertos + fallos);
     marcarDia(); Store.save();
     t.result = r;
     go('diariofin', {}, false);
