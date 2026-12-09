@@ -349,6 +349,47 @@
   }
 
   // ---------- MENÚ DE ASIGNATURA ----------
+  // ---------- PEGATINAS ----------
+  // Una pegatina por cada logro de la asignatura; las ganadas se pegan en la cabecera y en el álbum
+  function pegatinas(id) {
+    const m = medallas(id), out = [];
+    m.rows.forEach(r => [1, 2, 3].forEach(l => out.push({ key: `${id}_${r.key}_${l}`, img: r.img, name: `${r.name} · ${TIER[l - 1]}`, tier: TIER_COL[l - 1], ok: r.level >= l })));
+    especiales(id).forEach(e => out.push({ key: `${id}_x_${e.k}`, img: e.img, name: e.name, ok: e.ok }));
+    out.push({ key: `${id}_superate`, img: 'icons/logros/superate.svg', name: '¡Supérate!', ok: m.superate });
+    out.push({ key: `${id}_platino`, img: 'icons/logros/platino.svg', name: 'Platino', ok: m.platino, big: true });
+    return out;
+  }
+  const rnd01 = str => (semilla(str) % 1000) / 1000; // posición/giro estable para cada pegatina
+  function stickerHTML(p, extra = '') {
+    const rot = Math.round(rnd01(p.key + 'r') * 36 - 18);
+    return `<button class="sticker ${p.big ? 'big' : ''} ${extra}" style="--rot:${rot}deg" data-stk="${esc(p.name)}" aria-label="Pegatina: ${esc(p.name)}"><img src="${p.img}" alt="">${p.tier ? `<i style="background:${p.tier}"></i>` : ''}</button>`;
+  }
+  // Huecos de la cabecera donde se pegan (top/left en %, por orden de importancia)
+  const SLOTS = [[-16, 50], [-10, 88], [-12, 12], [-6, 70], [-14, 31], [-4, 93], [-8, 59], [-12, 8], [-2, 22], [-10, 79]]; // top en px, left en %
+  function stickersCabecera(id) {
+    const gan = pegatinas(id).filter(p => p.ok);
+    // las mejores primero: platino, especiales y oros
+    gan.sort((a, b) => (b.big ? 3 : 0) + (b.tier === TIER_COL[2] ? 2 : 0) + (b.key.includes('_x_') ? 1 : 0) - ((a.big ? 3 : 0) + (a.tier === TIER_COL[2] ? 2 : 0) + (a.key.includes('_x_') ? 1 : 0)));
+    const vistos = Store.data.stickersSeen ??= {};
+    const html = gan.slice(0, SLOTS.length).map((p, i) => {
+      const nuevo = !vistos[p.key]; vistos[p.key] = 1;
+      return stickerHTML(p, nuevo ? 'nuevo' : '').replace('style="', `style="top:${SLOTS[i][0]}px;left:${SLOTS[i][1]}%;animation-delay:${i * 0.12}s;`);
+    }).join('');
+    Store.save();
+    return html;
+  }
+  function albumHTML(id) {
+    const ps = pegatinas(id), n = ps.filter(p => p.ok).length;
+    return `<section class="card album">
+      <div class="album-head"><h3>Álbum de pegatinas</h3><span class="badge">${n} / ${ps.length}</span></div>
+      <div class="album-grid">${ps.map(p => p.ok ? stickerHTML(p) : `<span class="sticker-hueco" title="${esc(p.name)}">?</span>`).join('')}</div>
+      ${n === 0 ? '<p class="muted small center">Consigue logros de esta asignatura para llenar el álbum.</p>' : ''}
+    </section>`;
+  }
+  function bindStickers() {
+    app().querySelectorAll('[data-stk]').forEach(b => b.onclick = () => toast(`<b>${b.dataset.stk}</b>`));
+  }
+
   function renderSubject() {
     const id = state.subject, cfg = ASIGNATURAS[id], d = dominio(id);
     const qs = preguntasDe(id);
@@ -359,7 +400,8 @@
     const noVistas = d.total - d.vistas;
 
     app().innerHTML = `
-      <section class="subject-head" style="--c:${cfg.color}">
+      ${(() => { const st = stickersCabecera(id); return `<section class="subject-head ${st ? 'con-pegatinas' : ''}" style="--c:${cfg.color}">
+        <div class="sticker-layer">${st}</div>`; })()}
         <span class="subject-icon big">${cfg.icono}</span>
         <div class="kpis">
           <div><b>${d.total}</b><small>preguntas</small></div>
@@ -406,7 +448,9 @@
         </button>
       </div>
       <p class="assistant-tip card">💡 ${esc(consejoDe(id))}</p>
+      ${albumHTML(id)}
       <div id="modal-root"></div>`;
+    bindStickers();
 
     app().querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
       const m = b.dataset.mode;
