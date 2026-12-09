@@ -330,6 +330,10 @@
           <small>${nSim} preguntas · ${cfg.opciones} opciones · ${cfg.penalizacion} mal restan 1 bien · con tiempo</small>
           ${qs.length < cfg.preguntas ? `<small class="warn">De momento hay ${qs.length} preguntas de las ${cfg.preguntas} del examen real.</small>` : ''}</span>
         </button>
+        <button class="mode-card" data-mode="diario">
+          <span class="mode-icon">🥇</span>
+          <span><strong>Reto diario y ranking</strong><small>${miDiario(id)?.aciertos !== undefined ? `Hoy: ${miDiario(id).puntos} puntos · mira tu puesto` : miDiario(id) ? 'Intento de hoy perdido · mira el ranking' : '20 preguntas iguales para toda la clase · 1 intento al día'}</small></span>
+        </button>
         <button class="mode-card" data-mode="repaso">
           <span class="mode-icon">⚡</span>
           <span><strong>Repaso rápido</strong><small>${Math.min(REPASO_RAPIDO, qs.length)} preguntas al azar con corrección al momento</small></span>
@@ -363,6 +367,7 @@
       const m = b.dataset.mode;
       if (m === 'stats') return go('stats');
       if (m === 'deck') return go('deck');
+      if (m === 'diario') return go('ranking', { rk: { asig: id, tipo: 'dia', off: 0 }, subject: null }, false);
       if (m === 'tema') return showTemaPicker(id, temas);
       startTest(id, m);
     });

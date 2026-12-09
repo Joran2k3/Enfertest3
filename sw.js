@@ -1,5 +1,5 @@
 // Service worker: funciona sin conexión. Sube VERSION al publicar cambios.
-const VERSION = 'enfertest3-v5';
+const VERSION = 'enfertest3-v6';
 const FILES = ['./', './index.html', './css/styles.css', './js/config.js', './js/temas.js', './js/preguntas.js', './js/consejos.js', './js/online.js', './js/app.js', './manifest.json', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/logro_temas.png', './icons/logro_simulacros.png', './icons/logro_repasos.png', './icons/logro_superate.png', './icons/logro_platino.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(VERSION).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
