@@ -12,7 +12,8 @@
     data: null,
     load() {
       try { this.data = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { this.data = {}; }
-      this.data.settings ??= { theme: 'light', font: 'normal' };
+      this.data.settings ??= {};
+      this.data.settings = { theme: 'light', font: 'normal', accent: 'verde', contrast: false, legible: false, motion: false, spacing: false, sound: false, vibrate: true, ...this.data.settings };
       this.data.subjects ??= {};
       for (const id of Object.keys(ASIGNATURAS)) this.data.subjects[id] ??= { attempts: [], q: {} };
       this.data.srs ??= {};        // tarjetas Anki: id -> {due, ivl, ef, reps, lapses}
@@ -525,7 +526,7 @@
       render();
     });
     app().querySelectorAll('[data-go]').forEach(b => b.onclick = () => { t.idx = +b.dataset.go; render(); });
-    $('#btn-check')?.addEventListener('click', () => { t.checked[t.idx] = true; render(); });
+    $('#btn-check')?.addEventListener('click', () => { t.checked[t.idx] = true; efecto(t.answers[t.idx] === q.c); render(); });
     $('#btn-prev')?.addEventListener('click', () => { t.idx--; render(); });
     $('#btn-clear')?.addEventListener('click', () => { t.answers[t.idx] = null; render(); });
     $('#btn-finish')?.addEventListener('click', () => confirmFinish());
@@ -982,13 +983,9 @@
     const s = Store.data.settings;
     app().innerHTML = `
       <div class="card">
-        <h3>Apariencia</h3>
-        <label class="setting"><span>Modo oscuro</span><input type="checkbox" id="set-dark" ${s.theme === 'dark' ? 'checked' : ''}></label>
-        <label class="setting"><span>Tamaño de letra</span>
-          <select id="set-font">
-            ${['small', 'normal', 'large'].map(f => `<option value="${f}" ${s.font === f ? 'selected' : ''}>${{ small: 'Pequeña', normal: 'Normal', large: 'Grande' }[f]}</option>`).join('')}
-          </select>
-        </label>
+        <h3>Apariencia y accesibilidad</h3>
+        <p class="muted">Tema, color, tamaño y tipo de letra, contraste, animaciones, sonido y vibración. También desde el botón Aa de arriba a la derecha.</p>
+        <button class="btn primary full mt" id="btn-a11y">Aa · Abrir opciones</button>
       </div>
       <div class="card">
         <h3>Datos</h3>
@@ -1000,8 +997,7 @@
         <button class="btn danger full" id="btn-reset">Borrar todo mi progreso</button>
       </div>
       <p class="muted center">EnferTest 3º · ${BANCO.length} preguntas</p>`;
-    $('#set-dark').onchange = e => { s.theme = e.target.checked ? 'dark' : 'light'; Store.save(); applySettings(); };
-    $('#set-font').onchange = e => { s.font = e.target.value; Store.save(); applySettings(); };
+    $('#btn-a11y').onclick = openPanel;
     $('#btn-export').onclick = async () => {
       Store.save();
       const fecha = new Date().toISOString().slice(0, 10);
@@ -1043,10 +1039,86 @@
     app().innerHTML = `<div class="card soon"><span class="soon-icon">${info[0]}</span><h3>${info[1]}</h3><p class="muted">${info[2]}</p></div>`;
   }
 
+  // ---------- ACCESIBILIDAD Y PERSONALIZACIÓN ----------
+  const ACENTOS = { verde: '#2e7d32', azul: '#1565c0', morado: '#6a1b9a', rosa: '#c2185b', naranja: '#e65100', turquesa: '#00796b' };
+  const darkMQ = window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null;
+  const oscuro = s => s.theme === 'dark' || (s.theme === 'auto' && darkMQ && darkMQ.matches);
   function applySettings() {
+    const s = Store.data.settings, dark = oscuro(s);
+    document.body.className = [`theme-${dark ? 'dark' : 'light'}`, `font-${s.font}`, `accent-${s.accent}`,
+      s.contrast && 'hc', s.legible && 'legible', s.motion && 'reduce-motion', s.spacing && 'spacing-wide'].filter(Boolean).join(' ');
+    if (s.legible && !$('#font-legible')) {
+      const l = document.createElement('link'); l.id = 'font-legible'; l.rel = 'stylesheet';
+      l.href = 'https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap';
+      document.head.appendChild(l);
+    }
+    $('meta[name=theme-color]').content = dark ? '#121212' : ACENTOS[s.accent] || '#2e7d32';
+  }
+  if (darkMQ && darkMQ.addEventListener) darkMQ.addEventListener('change', () => Store.data && Store.data.settings.theme === 'auto' && applySettings());
+
+  // Sonido y vibración al corregir
+  let audioCtx;
+  function efecto(ok) {
     const s = Store.data.settings;
-    document.body.className = `theme-${s.theme} font-${s.font}`;
-    $('meta[name=theme-color]').content = s.theme === 'dark' ? '#121212' : '#2e7d32';
+    if (s.vibrate && navigator.vibrate) try { navigator.vibrate(ok ? 30 : [60, 50, 60]); } catch {}
+    if (!s.sound) return;
+    try {
+      audioCtx ??= new (window.AudioContext || window.webkitAudioContext)();
+      const t0 = audioCtx.currentTime;
+      (ok ? [660, 880] : [300, 220]).forEach((f, i) => {
+        const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+        o.type = ok ? 'sine' : 'triangle'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t0 + i * 0.11); g.gain.exponentialRampToValueAtTime(0.18, t0 + i * 0.11 + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.11 + 0.16);
+        o.connect(g).connect(audioCtx.destination); o.start(t0 + i * 0.11); o.stop(t0 + i * 0.11 + 0.18);
+      });
+    } catch {}
+  }
+
+  function openPanel() {
+    document.querySelector('.modal.a11y')?.remove();
+    const d = document.createElement('div');
+    d.className = 'modal a11y';
+    d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Accesibilidad y personalización');
+    const pintar = () => {
+      const s = Store.data.settings;
+      const seg = (key, opts) => `<div class="seg" role="radiogroup">${opts.map(([v, l]) => `<button role="radio" aria-checked="${s[key] === v}" class="${s[key] === v ? 'active' : ''}" data-set="${key}" data-val="${v}">${l}</button>`).join('')}</div>`;
+      const sw = (key, label, help) => `<label class="setting"><span>${label}${help ? `<small>${help}</small>` : ''}</span><input type="checkbox" data-sw="${key}" ${s[key] ? 'checked' : ''}></label>`;
+      d.innerHTML = `<div class="modal-content panel">
+        <div class="panel-head"><h3>Aa · Accesibilidad y personalización</h3><button class="icon-btn" data-close aria-label="Cerrar">✕</button></div>
+        <h4>Tema</h4>${seg('theme', [['light', '☀️ Claro'], ['dark', '🌙 Oscuro'], ['auto', '📱 Auto']])}
+        <h4>Color</h4>
+        <div class="swatches">${Object.entries(ACENTOS).map(([k, c]) => `<button class="swatch ${s.accent === k ? 'active' : ''}" style="--sw:${c}" data-set="accent" data-val="${k}" aria-label="${k}" title="${k}"></button>`).join('')}</div>
+        <h4>Tamaño de letra</h4>${seg('font', [['small', 'A'], ['normal', 'A'], ['large', 'A'], ['xl', 'A']])}
+        <h4>Lectura</h4>
+        ${sw('legible', 'Letra fácil de leer', 'Tipografía pensada para baja visión y dislexia')}
+        ${sw('spacing', 'Más espacio entre líneas')}
+        ${sw('contrast', 'Alto contraste')}
+        ${sw('motion', 'Reducir animaciones')}
+        <h4>Al corregir</h4>
+        ${sw('sound', 'Sonido de acierto y fallo')}
+        ${sw('vibrate', 'Vibración', 'Solo en móviles Android')}
+        <button class="btn ghost full mt" data-reset-look>Restablecer apariencia</button>
+      </div>`;
+      d.querySelectorAll('.seg[role=radiogroup]')[1]?.querySelectorAll('button').forEach((b, i) => b.style.fontSize = ['.85em', '1em', '1.2em', '1.4em'][i]);
+    };
+    pintar();
+    d.addEventListener('click', e => {
+      if (e.target === d || e.target.closest('[data-close]')) return d.remove();
+      const b = e.target.closest('[data-set]');
+      if (b) { Store.data.settings[b.dataset.set] = b.dataset.val; Store.save(); applySettings(); pintar(); }
+      if (e.target.closest('[data-reset-look]')) {
+        Object.assign(Store.data.settings, { theme: 'light', font: 'normal', accent: 'verde', contrast: false, legible: false, motion: false, spacing: false });
+        Store.save(); applySettings(); pintar();
+      }
+    });
+    d.addEventListener('change', e => {
+      const k = e.target.dataset.sw; if (!k) return;
+      Store.data.settings[k] = e.target.checked; Store.save(); applySettings();
+      if (k === 'sound' && e.target.checked) efecto(true);
+    });
+    document.addEventListener('keydown', function esc(e) { if (e.key === 'Escape') { d.remove(); document.removeEventListener('keydown', esc); } });
+    document.body.appendChild(d);
+    d.querySelector('[data-close]').focus();
   }
 
   // ---------- INICIO APP ----------
@@ -1055,6 +1127,7 @@
     applySettings();
     comprobarLogros(true);
     $('#btn-back').onclick = back;
+    $('#btn-a11y-top').onclick = openPanel;
     document.querySelectorAll('.nav-btn').forEach(b => b.onclick = async () => {
       const v = b.dataset.view;
       if (state.view === 'test' && !(await ask(state.test.mode === 'diario' ? '¿Salir del reto? Perderás el intento de hoy.' : '¿Salir del test? Se perderá el progreso.', 'Salir'))) return;
