@@ -992,12 +992,43 @@
       </div>
       <div class="card">
         <h3>Datos</h3>
-        <p class="muted">Tu progreso se guarda solo en este dispositivo.</p>
+        <p class="muted">Tu progreso se guarda solo en este dispositivo. Haz una copia para no perderlo o para pasarlo a otro móvil.</p>
+        <button class="btn primary full" id="btn-export">💾 Guardar copia de seguridad</button>
+        <button class="btn outline full mt" id="btn-import">📂 Recuperar una copia</button>
+        <input type="file" id="file-import" accept=".json,application/json" hidden>
+        <hr class="sep">
         <button class="btn danger full" id="btn-reset">Borrar todo mi progreso</button>
       </div>
       <p class="muted center">EnferTest 3º · ${BANCO.length} preguntas</p>`;
     $('#set-dark').onchange = e => { s.theme = e.target.checked ? 'dark' : 'light'; Store.save(); applySettings(); };
     $('#set-font').onchange = e => { s.font = e.target.value; Store.save(); applySettings(); };
+    $('#btn-export').onclick = async () => {
+      Store.save();
+      const fecha = new Date().toISOString().slice(0, 10);
+      const blob = new Blob([JSON.stringify({ app: 'enfertest3', v: 1, fecha, data: Store.data })], { type: 'application/json' });
+      const nombre = `enfertest3-copia-${fecha}.json`;
+      const file = new File([blob], nombre, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file], title: 'Copia de EnferTest 3º' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+      }
+      const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = nombre;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      toast('💾 <b>Copia guardada</b><small>Búscala en Descargas</small>');
+    };
+    $('#btn-import').onclick = () => $('#file-import').click();
+    $('#file-import').onchange = async e => {
+      const f = e.target.files[0]; e.target.value = '';
+      if (!f) return;
+      let copia;
+      try { copia = JSON.parse(await f.text()); } catch { copia = null; }
+      if (!copia || copia.app !== 'enfertest3' || !copia.data || !copia.data.subjects) return ask('Ese archivo no es una copia de EnferTest 3º.', 'Vale', 'Cerrar');
+      if (!(await ask(`¿Recuperar la copia del ${copia.fecha || 'archivo'}? Sustituirá el progreso que tienes ahora en este móvil.`, 'Recuperar'))) return;
+      const device = Store.data.device;
+      try { localStorage.setItem(KEY, JSON.stringify({ ...copia.data, device })); } catch {}
+      Store.load(); applySettings(); comprobarLogros(true);
+      toast('✅ <b>Progreso recuperado</b>');
+      go('home', {}, false);
+    };
     $('#btn-reset').onclick = async () => {
       if (!(await ask('¿Seguro? Se borrarán todos tus intentos y estadísticas.', 'Borrar'))) return;
       try { localStorage.removeItem(KEY); } catch {} Store.load(); applySettings(); go('home', {}, false);

@@ -337,3 +337,4 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .glob.esp img { width: 64px; height: 64px; margin-bottom: .2rem; }
 .glob.esp.locked img { filter: grayscale(1); opacity: .4; }
 .glob.esp .mini-bar { width: 100%; }
+.sep { border: 0; border-top: 1px solid var(--border); margin: 1rem 0; }
