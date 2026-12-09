@@ -1,0 +1,986 @@
+// EnferTest 3º · lógica principal
+(() => {
+  'use strict';
+
+  const $ = (sel, el = document) => el.querySelector(sel);
+  const app = () => $('#app');
+  const LETRAS = 'ABCDEFGH';
+
+  // ---------- ALMACENAMIENTO ----------
+  const KEY = 'enfertest3';
+  const Store = {
+    data: null,
+    load() {
+      try { this.data = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { this.data = {}; }
+      this.data.settings ??= { theme: 'light', font: 'normal' };
+      this.data.subjects ??= {};
+      for (const id of Object.keys(ASIGNATURAS)) this.data.subjects[id] ??= { attempts: [], q: {} };
+      this.data.srs ??= {};        // tarjetas Anki: id -> {due, ivl, ef, reps, lapses}
+      this.data.days ??= {};       // días con actividad: nº de día -> acciones
+      this.data.reviews ??= 0;     // tarjetas repasadas en total
+      this.data.ankiNew ??= {};    // nuevas vistas hoy: asig -> {day, n}
+      this.data.flashSeen ??= 0;   // flashcards vistas en modo libre
+      this.data.diario ??= {};     // reto diario: 'YYYY-MM-DD|asig' -> resultado
+      this.data.device ??= (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+    },
+    save() { try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch {} },
+    subj(id) { return this.data.subjects[id]; }
+  };
+
+  // ---------- UTILIDADES ----------
+  const shuffle = arr => {
+    const a = arr.slice();
+    for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+    return a;
+  };
+  const fmtTime = s => `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+  const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const preguntasDe = id => BANCO.filter(q => q.a === id);
+  const temasDe = id => (window.TEMAS && TEMAS[id]) || [];
+  const fmtNota = n => n.toFixed(2).replace('.', ',');
+
+  function calcNota(cfg, correct, wrong, total) {
+    const neto = cfg.penalizacion ? correct - wrong / cfg.penalizacion : correct;
+    return Math.max(0, (neto / total) * 10);
+  }
+
+  function dominio(id) {
+    const qs = preguntasDe(id), st = Store.subj(id).q;
+    const vistas = qs.filter(q => st[q.id]).length;
+    const dominadas = qs.filter(q => st[q.id] && st[q.id].last === 1 && st[q.id].ok >= 2).length;
+    const fallos = qs.filter(q => st[q.id] && st[q.id].last === 0).length;
+    return { total: qs.length, vistas, dominadas, fallos };
+  }
+
+  // Diálogo propio (confirm() no funciona dentro de algunas apps)
+  function ask(msg, okText = 'Sí', cancelText = 'Cancelar') {
+    return new Promise(res => {
+      const d = document.createElement('div');
+      d.className = 'modal center-modal';
+      d.innerHTML = `<div class="modal-content dialog"><p>${esc(msg)}</p><div class="row mt"><button class="btn outline" data-r="0">${cancelText}</button><button class="btn primary" data-r="1">${okText}</button></div></div>`;
+      d.addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (!b && e.target !== d) return; d.remove(); res(b ? b.dataset.r === '1' : false); });
+      document.body.appendChild(d);
+    });
+  }
+
+  // ---------- DÍAS Y RACHA ----------
+  const hoy = () => { const d = new Date(); return Math.floor((d.getTime() - d.getTimezoneOffset() * 6e4) / 864e5); };
+  function marcarDia() { const d = hoy(); Store.data.days[d] = (Store.data.days[d] || 0) + 1; }
+  function rachas() {
+    const set = new Set(Object.keys(Store.data.days).map(Number));
+    let actual = 0, d = hoy();
+    if (!set.has(d)) d--;
+    while (set.has(d)) { actual++; d--; }
+    let mejor = 0, run = 0, prev = null;
+    [...set].sort((a, b) => a - b).forEach(x => { run = prev !== null && x === prev + 1 ? run + 1 : 1; mejor = Math.max(mejor, run); prev = x; });
+    return { actual, mejor, hoy: set.has(hoy()) };
+  }
+
+  // ---------- TARJETAS (flashcards y Anki) ----------
+  // Se generan a partir de las preguntas que tienen sentido como tarjeta (pregunta -> respuesta correcta).
+  const NO_CARD_Q = /\b(NO|EXCEPTO|FALSA|FALSO|INCORRECTA|INCORRECTO)\b/i;
+  const NO_CARD_A = /anteriores|^(a|b|c|d)\)?\s*y\s*(b|c|d|e)\)?\b|^todas|^ninguna|ambas|^las dos/i;
+  const CARDS = BANCO.filter(q => !NO_CARD_Q.test(q.q) && !NO_CARD_A.test(q.o[q.c]) && q.o[q.c].length < 220)
+    .map(q => ({ id: q.id, a: q.a, t: q.t, front: q.q, back: q.o[q.c], e: q.e, r: q.r, g: q.g }));
+  const cardsDe = (id, tema) => CARDS.filter(c => c.a === id && (!tema || c.t === tema));
+  const NUEVAS_DIA = 20;
+
+  function ankiEstado(id) {
+    const cards = cardsDe(id), srs = Store.data.srs, d = hoy();
+    const pend = cards.filter(c => srs[c.id] && srs[c.id].due <= d);
+    const nuevasTotal = cards.filter(c => !srs[c.id]);
+    const n = Store.data.ankiNew[id];
+    const hechasHoy = n && n.day === d ? n.n : 0;
+    const nuevas = nuevasTotal.slice(0, Math.max(0, NUEVAS_DIA - hechasHoy));
+    const aprendidas = cards.filter(c => srs[c.id] && srs[c.id].ivl >= 7).length;
+    return { total: cards.length, pend, nuevas, nuevasTotal: nuevasTotal.length, aprendidas };
+  }
+
+  // Repetición espaciada (SM-2 simplificado). r: 0 otra vez, 1 difícil, 2 bien, 3 fácil
+  function proximo(card, r) {
+    const c = card ? { ...card } : { ivl: 0, ef: 2.5, reps: 0, lapses: 0 };
+    if (r === 0) { c.lapses++; c.reps = 0; c.ef = Math.max(1.3, c.ef - 0.2); c.ivl = 0; }
+    else if (r === 1) { c.ef = Math.max(1.3, c.ef - 0.15); c.ivl = c.reps === 0 ? 1 : Math.max(c.ivl + 1, Math.round(c.ivl * 1.2)); c.reps++; }
+    else if (r === 2) { c.ivl = c.reps === 0 ? 1 : c.reps === 1 ? 3 : Math.max(c.ivl + 1, Math.round(c.ivl * c.ef)); c.reps++; }
+    else { c.ef += 0.15; c.ivl = c.reps === 0 ? 4 : Math.max(c.ivl + 2, Math.round(c.ivl * c.ef * 1.3)); c.reps++; }
+    c.due = hoy() + c.ivl;
+    return c;
+  }
+  const fmtIvl = d => d === 0 ? '<10 min' : d === 1 ? '1 día' : d < 30 ? `${d} días` : d < 365 ? `${Math.round(d / 30)} mes${Math.round(d / 30) > 1 ? 'es' : ''}` : `${(d / 365).toFixed(1).replace('.', ',')} años`;
+
+  // ---------- LOGROS ----------
+  const TIER = ['Bronce', 'Plata', 'Oro'], TIER_COL = ['#cd7f32', '#a8a9ad', '#e6b800'];
+  function medallas(id) {
+    const cfg = ASIGNATURAS[id], subj = Store.subj(id), atts = subj.attempts;
+    const pass = a => a.score >= cfg.aprobado;
+    const temasCon = temasDe(id).map((_, i) => String(i + 1)).filter(t => preguntasDe(id).some(q => q.t === t));
+    const temasAprob = new Set(atts.filter(a => a.mode === 'tema' && pass(a)).map(a => a.tema)).size;
+    const simAprob = atts.filter(a => a.mode === 'simulacro' && pass(a)).length;
+    const repAprob = atts.filter(a => ['repaso', 'fallos', 'nuevas'].includes(a.mode) && pass(a)).length;
+    const ak = ankiEstado(id);
+    // Supérate: 5 simulacros aprobados seguidos, cada uno más rápido que el anterior
+    let run = 0, prevT = null;
+    atts.filter(a => a.mode === 'simulacro').forEach(a => {
+      if (!pass(a)) { run = 0; prevT = null; return; }
+      run = prevT !== null && a.time < prevT ? run + 1 : 1; prevT = a.time;
+      if (run >= 5) subj.superate = true;
+    });
+    const n = temasCon.length;
+    const rows = [
+      { key: 'temas', img: 'icons/logro_temas.png', icon: '📚', name: 'Temas aprobados', cur: temasAprob, th: [Math.ceil(n * 0.4), Math.ceil(n * 0.7), n], unit: 'temas', how: 'Aprueba el test de cada tema' },
+      { key: 'sim', img: 'icons/logro_simulacros.png', icon: '📝', name: 'Simulacros aprobados', cur: simAprob, th: [5, 10, 15], unit: 'simulacros', how: 'Aprueba simulacros completos' },
+      { key: 'rep', img: 'icons/logro_repasos.png', icon: '⚡', name: 'Repasos aprobados', cur: repAprob, th: [10, 25, 50], unit: 'repasos', how: 'Aprueba repasos rápidos, de fallos o de preguntas sin ver' },
+      { key: 'anki', img: null, icon: '🃏', name: 'Tarjetas aprendidas', cur: ak.aprendidas, th: [Math.ceil(ak.total * 0.2), Math.ceil(ak.total * 0.5), Math.ceil(ak.total * 0.8)], unit: 'tarjetas', how: 'Tarjetas de Anki con intervalo de 7 días o más' }
+    ];
+    rows.forEach(r => { r.level = r.th.filter(t => r.cur >= t && t > 0).length; });
+    const platino = rows.every(r => r.level === 3);
+    return { rows, superate: !!subj.superate, platino };
+  }
+
+  function logrosGlobales() {
+    const subs = Object.keys(ASIGNATURAS).map(id => Store.subj(id));
+    const atts = subs.flatMap(s => s.attempts);
+    const sims = Object.keys(ASIGNATURAS).flatMap(id => Store.subj(id).attempts.filter(a => a.mode === 'simulacro').map(a => ({ ...a, id })));
+    const respondidas = subs.reduce((n, s) => n + Object.values(s.q).reduce((m, r) => m + r.s, 0), 0);
+    const r = rachas();
+    const retos = Object.values(Store.data.diario).filter(x => x.aciertos !== undefined).length;
+    const aprobTodas = Object.keys(ASIGNATURAS).every(id => sims.some(a => a.id === id && a.score >= ASIGNATURAS[id].aprobado));
+    return [
+      { key: 'g_primero', icon: '🌱', name: 'Primer paso', desc: 'Termina tu primer test', ok: atts.length > 0 },
+      { key: 'g_100', icon: '💯', name: 'Cien', desc: 'Responde 100 preguntas', ok: respondidas >= 100, cur: respondidas, max: 100 },
+      { key: 'g_1000', icon: '🧠', name: 'Mil', desc: 'Responde 1.000 preguntas', ok: respondidas >= 1000, cur: respondidas, max: 1000 },
+      { key: 'g_racha3', icon: '🔥', name: 'En racha', desc: 'Estudia 3 días seguidos', ok: r.mejor >= 3, cur: r.mejor, max: 3 },
+      { key: 'g_racha7', icon: '🔥', name: 'Semana perfecta', desc: 'Estudia 7 días seguidos', ok: r.mejor >= 7, cur: r.mejor, max: 7 },
+      { key: 'g_racha30', icon: '🌋', name: 'Imparable', desc: 'Estudia 30 días seguidos', ok: r.mejor >= 30, cur: r.mejor, max: 30 },
+      { key: 'g_sobre', icon: '⭐', name: 'Sobresaliente', desc: 'Saca un 9 o más en un simulacro', ok: sims.some(a => a.score >= 9) },
+      { key: 'g_diez', icon: '👑', name: 'Matrícula', desc: 'Saca un 10 en un simulacro', ok: sims.some(a => a.score >= 9.995) },
+      { key: 'g_todas', icon: '🎓', name: 'Curso completo', desc: 'Aprueba un simulacro de cada asignatura', ok: aprobTodas },
+      { key: 'g_anki100', icon: '🃏', name: 'Memoria de elefante', desc: 'Repasa 100 tarjetas en modo Anki', ok: Store.data.reviews >= 100, cur: Store.data.reviews, max: 100 },
+      { key: 'g_anki1000', icon: '🐘', name: 'Mente maestra', desc: 'Repasa 1.000 tarjetas en modo Anki', ok: Store.data.reviews >= 1000, cur: Store.data.reviews, max: 1000 },
+      { key: 'g_diario1', icon: '🥇', name: 'Al ruedo', desc: 'Completa tu primer reto diario', ok: retos >= 1 },
+      { key: 'g_diario20', icon: '📅', name: 'Fiel al reto', desc: 'Completa 20 retos diarios', ok: retos >= 20, cur: retos, max: 20 },
+      { key: 'g_buho', icon: '🦉', name: 'Búho', desc: 'Termina un test entre las 0:00 y las 5:00', ok: atts.some(a => new Date(a.date).getHours() < 5) }
+    ];
+  }
+
+  // Lista plana de todo lo desbloqueado, para avisar de lo nuevo
+  function desbloqueados() {
+    const out = [];
+    for (const [id, cfg] of Object.entries(ASIGNATURAS)) {
+      const m = medallas(id);
+      m.rows.forEach(r => { for (let l = 1; l <= r.level; l++) out.push({ key: `${id}_${r.key}_${l}`, icon: r.icon, name: `${r.name} · ${TIER[l - 1]}`, sub: cfg.nombre }); });
+      if (m.superate) out.push({ key: `${id}_superate`, icon: '⏱️', name: '¡Supérate!', sub: cfg.nombre });
+      if (m.platino) out.push({ key: `${id}_platino`, icon: '💎', name: 'Platino', sub: cfg.nombre });
+    }
+    logrosGlobales().filter(g => g.ok).forEach(g => out.push({ key: g.key, icon: g.icon, name: g.name, sub: g.desc }));
+    return out;
+  }
+  function comprobarLogros(silencioso = false) {
+    const all = desbloqueados(), prev = Store.data.unlocked;
+    if (!Array.isArray(prev)) { Store.data.unlocked = all.map(x => x.key); Store.save(); return; }
+    const nuevos = all.filter(x => !prev.includes(x.key));
+    if (!nuevos.length) return;
+    Store.data.unlocked = prev.concat(nuevos.map(x => x.key)); Store.save();
+    if (!silencioso) nuevos.forEach((x, i) => setTimeout(() => toast(`${x.icon} <b>¡Logro desbloqueado!</b><br>${esc(x.name)}<small>${esc(x.sub)}</small>`), i * 1800));
+  }
+  function toast(html) {
+    const t = document.createElement('div');
+    t.className = 'toast'; t.innerHTML = html;
+    document.body.appendChild(t);
+    requestAnimationFrame(() => t.classList.add('show'));
+    setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 3200);
+  }
+
+  // ---------- ASISTENTE ----------
+  function consejoDe(id) {
+    const list = (window.CONSEJOS && (CONSEJOS[id] || CONSEJOS.general)) || [];
+    return list.length ? list[(hoy() + (id ? id.length : 0)) % list.length] : '';
+  }
+  function asistente() {
+    const msgs = [], r = rachas();
+    const ids = Object.keys(ASIGNATURAS);
+    const pend = ids.map(id => ({ id, n: ankiEstado(id).pend.length })).filter(x => x.n).sort((a, b) => b.n - a.n);
+    const hechosHoy = ids.filter(id => miDiario(id));
+    if (Object.keys(Store.data.days).length && hechosHoy.length < ids.length && new Date().getDate() % 2 === 0) {
+      const sig = ids.find(id => !miDiario(id));
+      msgs.push({ txt: `El reto diario de ${ASIGNATURAS[sig].nombre} sigue abierto. 20 preguntas contra el resto de la clase. 🥇`, btn: 'Ir al reto', act: () => go('ranking', { rk: { asig: sig, tipo: 'dia', off: 0 }, subject: null }, false) });
+    }
+    if (pend.length) msgs.push({ txt: `Tienes <b>${pend[0].n} tarjetas</b> pendientes de ${ASIGNATURAS[pend[0].id].nombre}. Con 10 minutos las quitas.`, btn: 'Repasar', act: () => startAnki(pend[0].id) });
+    const sinEmpezar = ids.filter(id => !Store.subj(id).attempts.length);
+    const fallos = ids.map(id => ({ id, n: dominio(id).fallos })).filter(x => x.n >= 5).sort((a, b) => b.n - a.n);
+    if (fallos.length) msgs.push({ txt: `Te quedan <b>${fallos[0].n} fallos</b> en ${ASIGNATURAS[fallos[0].id].nombre}. Repasarlos es lo que más sube la nota.`, btn: 'Mis fallos', act: () => { state.subject = fallos[0].id; startTest(fallos[0].id, 'fallos'); } });
+    if (sinEmpezar.length && sinEmpezar.length < ids.length) msgs.push({ txt: `Aún no has empezado ${ASIGNATURAS[sinEmpezar[0]].nombre}. ¿Un repaso rápido de 20 preguntas para romper el hielo?`, btn: 'Empezar', act: () => { state.subject = sinEmpezar[0]; startTest(sinEmpezar[0], 'repaso'); } });
+    const conSims = ids.map(id => { const s = Store.subj(id).attempts.filter(a => a.mode === 'simulacro'); return { id, s }; }).filter(x => x.s.length);
+    if (conSims.length > 1) {
+      const peor = conSims.map(x => ({ id: x.id, m: x.s.slice(-3).reduce((a, b) => a + b.score, 0) / Math.min(3, x.s.length) })).sort((a, b) => a.m - b.m)[0];
+      if (peor.m < ASIGNATURAS[peor.id].aprobado) msgs.push({ txt: `${ASIGNATURAS[peor.id].nombre} es tu asignatura más floja (media ${fmtNota(peor.m)}). Dale prioridad esta semana.` });
+    }
+    let saludo;
+    if (!Object.keys(Store.data.days).length) saludo = '¡Hola! Empieza por un repaso rápido o por las tarjetas de la asignatura que más te cueste.';
+    else if (r.actual >= 2 && !r.hoy) saludo = `Llevas <b>${r.actual} días</b> seguidos estudiando. ¡No rompas la racha hoy! 🔥`;
+    else if (r.hoy) saludo = r.actual >= 3 ? `¡${r.actual} días seguidos! Vas como un tiro. 🔥` : 'Buen trabajo hoy. Cada día suma.';
+    else saludo = 'Hoy aún no has estudiado. Con un repaso de 10 minutos ya cuenta.';
+    return { saludo, msgs: msgs.slice(0, 2), consejo: consejoDe(state.subject || 'general') };
+  }
+  function asistenteHTML() {
+    const a = asistente();
+    return `<section class="card assistant">
+      <div class="assistant-head"><span class="assistant-avatar">🩺</span><div><strong>Tu asistente</strong><p>${a.saludo}</p></div></div>
+      ${a.msgs.map((m, i) => `<div class="assistant-msg"><p>${m.txt}</p>${m.btn ? `<button class="btn primary sm" data-asis="${i}">${m.btn}</button>` : ''}</div>`).join('')}
+      ${a.consejo ? `<p class="assistant-tip">💡 ${esc(a.consejo)}</p>` : ''}
+    </section>`;
+  }
+  function bindAsistente() {
+    const a = asistente();
+    app().querySelectorAll('[data-asis]').forEach(b => b.onclick = () => a.msgs[+b.dataset.asis].act());
+  }
+
+  // ---------- NAVEGACIÓN ----------
+  const state = { view: 'home', subject: null, test: null, timer: null };
+  const history = [];
+
+  function go(view, params = {}, push = true) {
+    if (push && state.view !== view) history.push({ view: state.view, subject: state.subject });
+    Object.assign(state, params, { view });
+    render();
+    window.scrollTo(0, 0);
+  }
+  async function back() {
+    if (state.view === 'test' && !(await ask(state.test.mode === 'diario' ? '¿Salir del reto? Perderás el intento de hoy.' : '¿Salir del test? Se perderá el progreso.', 'Salir'))) return;
+    const eraDiario = state.view === 'test' && state.test.mode === 'diario';
+    if (state.view === 'flash' && state.flash.anki) comprobarLogros(); // lo repasado ya está guardado
+    stopTimer();
+    const prev = history.pop() || { view: 'home' };
+    Object.assign(state, prev);
+    if (state.view === 'test' || state.view === 'results') { state.view = 'subject'; }
+    if (state.view === 'flash') { state.view = 'deck'; }
+    if (eraDiario) { state.view = 'ranking'; state.subject = null; }
+    render();
+  }
+
+  function render() {
+    const v = state.view;
+    $('#btn-back').classList.toggle('hidden', ['home', 'estudiar', 'logros', 'settings', 'soon', 'ranking', 'diariofin'].includes(v));
+    const cfg = state.subject && ASIGNATURAS[state.subject];
+    $('#header-title').textContent = (v === 'home' || !cfg) ? 'EnferTest' : cfg.nombre;
+    document.documentElement.style.setProperty('--subject-color', cfg ? cfg.color : 'var(--primary)');
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === v || (v === 'soon' && b.dataset.view === state.soon) || (b.dataset.view === 'home' && ['subject', 'stats', 'results'].includes(v))));
+    $('#bottom-nav').classList.toggle('hidden', v === 'test' || v === 'flash');
+    if (v === 'estudiar') $('#header-title').textContent = 'Estudiar';
+    if (v === 'logros') $('#header-title').textContent = 'Logros';
+    if (['ranking', 'diariofin', 'ayer'].includes(v)) { $('#header-title').textContent = 'Reto diario'; document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === 'ranking')); }
+    document.querySelectorAll('.nav-btn').forEach(b => { if (['deck', 'flash'].includes(v)) b.classList.toggle('active', b.dataset.view === 'estudiar'); });
+    ({ home: renderHome, subject: renderSubject, test: renderTest, results: renderResults, stats: renderStats, settings: renderSettings, soon: renderSoon, estudiar: renderEstudiar, deck: renderDeck, flash: renderFlash, logros: renderLogros, ranking: renderRanking, diariofin: renderDiarioFin, ayer: renderAyer })[v]();
+  }
+
+  // ---------- INICIO ----------
+  function renderHome() {
+    const cards = Object.entries(ASIGNATURAS).map(([id, c]) => {
+      const d = dominio(id);
+      const pct = d.total ? Math.round((d.dominadas / d.total) * 100) : 0;
+      const last = Store.subj(id).attempts.filter(a => a.mode === 'simulacro').slice(-1)[0];
+      return `
+        <button class="subject-card" data-subject="${id}" style="--c:${c.color}">
+          <span class="subject-icon">${c.icono}</span>
+          <span class="subject-info">
+            <strong>${c.nombre}</strong>
+            <small>${d.total} preguntas · examen de ${c.preguntas}</small>
+            <span class="mini-bar"><span style="width:${pct}%"></span></span>
+          </span>
+          <span class="subject-side">${last ? `<b>${fmtNota(last.score)}</b><small>último</small>` : `<small>${pct}%</small>`}</span>
+        </button>`;
+    }).join('');
+    const r = rachas();
+    app().innerHTML = `
+      <section class="hero">
+        <div><h2>¡Hola! ¿Qué estudiamos hoy?</h2>
+        <p>Elige una asignatura para hacer simulacros, repasar o atacar tus fallos.</p></div>
+        ${r.actual ? `<span class="streak-pill" title="Días seguidos estudiando">🔥 ${r.actual}</span>` : ''}
+      </section>
+      ${asistenteHTML()}
+      <div class="subject-list">${cards}</div>`;
+    bindAsistente();
+    app().querySelectorAll('[data-subject]').forEach(b => b.onclick = () => go('subject', { subject: b.dataset.subject }));
+  }
+
+  // ---------- MENÚ DE ASIGNATURA ----------
+  function renderSubject() {
+    const id = state.subject, cfg = ASIGNATURAS[id], d = dominio(id);
+    const qs = preguntasDe(id);
+    const nSim = Math.min(cfg.preguntas, qs.length);
+    const temas = temasDe(id);
+    const sims = Store.subj(id).attempts.filter(a => a.mode === 'simulacro');
+    const best = sims.length ? Math.max(...sims.map(a => a.score)) : null;
+    const noVistas = d.total - d.vistas;
+
+    app().innerHTML = `
+      <section class="subject-head" style="--c:${cfg.color}">
+        <span class="subject-icon big">${cfg.icono}</span>
+        <div class="kpis">
+          <div><b>${d.total}</b><small>preguntas</small></div>
+          <div><b>${d.dominadas}</b><small>dominadas</small></div>
+          <div><b>${best !== null ? fmtNota(best) : '–'}</b><small>mejor nota</small></div>
+        </div>
+      </section>
+
+      <div class="mode-list">
+        <button class="mode-card primary" data-mode="simulacro">
+          <span class="mode-icon">📝</span>
+          <span><strong>Simulacro de examen</strong>
+          <small>${nSim} preguntas · ${cfg.opciones} opciones · ${cfg.penalizacion} mal restan 1 bien · con tiempo</small>
+          ${qs.length < cfg.preguntas ? `<small class="warn">De momento hay ${qs.length} preguntas de las ${cfg.preguntas} del examen real.</small>` : ''}</span>
+        </button>
+        <button class="mode-card" data-mode="repaso">
+          <span class="mode-icon">⚡</span>
+          <span><strong>Repaso rápido</strong><small>${Math.min(REPASO_RAPIDO, qs.length)} preguntas al azar con corrección al momento</small></span>
+        </button>
+        <button class="mode-card" data-mode="fallos" ${d.fallos ? '' : 'disabled'}>
+          <span class="mode-icon">🎯</span>
+          <span><strong>Mis fallos</strong><small>${d.fallos ? `${d.fallos} preguntas que fallaste la última vez` : 'Aún no tienes fallos guardados'}</small></span>
+        </button>
+        <button class="mode-card" data-mode="nuevas" ${noVistas ? '' : 'disabled'}>
+          <span class="mode-icon">✨</span>
+          <span><strong>Preguntas sin ver</strong><small>${noVistas ? `${noVistas} preguntas que todavía no has hecho` : '¡Ya las has visto todas!'}</small></span>
+        </button>
+        ${temas.length ? `
+        <button class="mode-card" data-mode="tema">
+          <span class="mode-icon">📚</span>
+          <span><strong>Test por tema</strong><small>${temas.length} temas del temario</small></span>
+        </button>` : ''}
+        <button class="mode-card" data-mode="deck">
+          <span class="mode-icon">🃏</span>
+          <span><strong>Flashcards y Anki</strong><small>${ankiEstado(id).total} tarjetas${ankiEstado(id).pend.length ? ` · ${ankiEstado(id).pend.length} pendientes hoy` : ''}</small></span>
+        </button>
+        <button class="mode-card" data-mode="stats">
+          <span class="mode-icon">📈</span>
+          <span><strong>Mi progreso</strong><small>Historial de simulacros y dominio del temario</small></span>
+        </button>
+      </div>
+      <p class="assistant-tip card">💡 ${esc(consejoDe(id))}</p>
+      <div id="modal-root"></div>`;
+
+    app().querySelectorAll('[data-mode]').forEach(b => b.onclick = () => {
+      const m = b.dataset.mode;
+      if (m === 'stats') return go('stats');
+      if (m === 'deck') return go('deck');
+      if (m === 'tema') return showTemaPicker(id, temas);
+      startTest(id, m);
+    });
+  }
+
+  function showTemaPicker(id, temas) {
+    const qs = preguntasDe(id), st = Store.subj(id).q;
+    $('#modal-root').innerHTML = `
+      <div class="modal"><div class="modal-content">
+        <h3>Elige un tema</h3>
+        <div class="tema-list">${temas.map((nombre, i) => {
+          const t = String(i + 1), tq = qs.filter(q => q.t === t);
+          const ok = tq.filter(q => st[q.id] && st[q.id].last === 1).length;
+          return `<button class="tema-row" data-t="${t}" ${tq.length ? '' : 'disabled'}>
+            <span class="tema-num">${t}</span>
+            <span class="tema-name">${esc(nombre)}<small>${tq.length ? `${tq.length} preguntas${ok ? ` · ${ok} acertadas` : ''}` : 'Aún sin preguntas'}</small></span>
+          </button>`;
+        }).join('')}</div>
+        <button class="btn outline full" id="close-modal">Cancelar</button>
+      </div></div>`;
+    $('#close-modal').onclick = () => $('#modal-root').innerHTML = '';
+    $('#modal-root').querySelectorAll('[data-t]').forEach(b => b.onclick = () => startTest(id, 'tema', b.dataset.t));
+  }
+
+  // ---------- TEST ----------
+  function startTest(id, mode, tema) {
+    const cfg = ASIGNATURAS[id], st = Store.subj(id).q;
+    let pool = preguntasDe(id);
+    let n;
+    if (mode === 'simulacro') n = cfg.preguntas;
+    else if (mode === 'repaso') n = REPASO_RAPIDO;
+    else if (mode === 'fallos') { pool = pool.filter(q => st[q.id] && st[q.id].last === 0); n = pool.length; }
+    else if (mode === 'nuevas') { pool = pool.filter(q => !st[q.id]); n = Math.min(pool.length, REPASO_RAPIDO); }
+    else if (mode === 'tema') { pool = pool.filter(q => q.t === tema); n = pool.length; }
+    const questions = shuffle(pool).slice(0, n);
+    if (!questions.length) return;
+    state.test = {
+      subject: id, mode, tema,
+      feedback: mode !== 'simulacro', // corrección inmediata salvo en simulacro
+      questions, answers: Array(questions.length).fill(null), checked: Array(questions.length).fill(false),
+      idx: 0, seconds: 0
+    };
+    stopTimer();
+    state.timer = setInterval(() => { state.test.seconds++; const t = $('#timer'); if (t) t.textContent = fmtTime(state.test.seconds); }, 1000);
+    go('test');
+  }
+  function stopTimer() { if (state.timer) clearInterval(state.timer); state.timer = null; }
+
+  const MODE_NAMES = { diario: 'Reto diario', simulacro: 'Simulacro', repaso: 'Repaso rápido', fallos: 'Mis fallos', nuevas: 'Sin ver', tema: 'Por tema' };
+
+  function renderTest() {
+    const t = state.test, q = t.questions[t.idx], total = t.questions.length;
+    const answered = t.answers.filter(a => a !== null).length;
+    const sel = t.answers[t.idx], checked = t.checked[t.idx];
+    const last = t.idx === total - 1;
+
+    const opts = q.o.map((o, i) => {
+      let cls = 'option';
+      if (sel === i) cls += ' selected';
+      if (checked) { if (i === q.c) cls += ' correct'; else if (sel === i) cls += ' wrong'; }
+      return `<button class="${cls}" data-i="${i}" ${checked ? 'disabled' : ''}><span class="letter">${LETRAS[i]}</span><span>${esc(o)}</span></button>`;
+    }).join('');
+
+    let feedback = '';
+    if (checked) {
+      const ok = sel === q.c;
+      feedback = `<div class="feedback ${ok ? 'ok' : 'ko'}">
+        <strong>${ok ? '¡Correcto!' : sel === null ? 'En blanco' : 'Incorrecto'}</strong>
+        ${ok ? '' : `<p>La respuesta correcta es la <b>${LETRAS[q.c]}</b>.</p>`}
+        ${q.e ? `<p class="exp">${esc(q.e)}</p>` : ''}
+        ${q.r ? `<p class="note">⚠️ ${esc(q.r)}</p>` : ''}
+      </div>`;
+    }
+
+    let actions;
+    if (t.feedback) {
+      actions = !checked
+        ? `<button class="btn primary full" id="btn-check" ${sel === null ? 'disabled' : ''}>Comprobar</button>`
+        : `<button class="btn primary full" id="btn-next">${last ? 'Ver resultados' : 'Siguiente'}</button>`;
+    } else {
+      actions = `
+        <div class="row">
+          <button class="btn outline" id="btn-prev" ${t.idx === 0 ? 'disabled' : ''}>← Anterior</button>
+          ${sel !== null ? '<button class="btn ghost" id="btn-clear">Dejar en blanco</button>' : ''}
+          <button class="btn ${last ? 'danger' : 'primary'}" id="btn-next">${last ? 'Entregar' : 'Siguiente →'}</button>
+        </div>
+        ${!last ? '<button class="btn ghost full" id="btn-finish">Entregar examen</button>' : ''}`;
+    }
+
+    app().innerHTML = `
+      <div class="test-top">
+        <div class="test-meta">
+          <span class="badge">${t.tema ? 'Tema ' + esc(t.tema) : MODE_NAMES[t.mode]}</span>
+          <span class="badge">${t.idx + 1}/${total}</span>
+          <span class="badge timer" id="timer">${fmtTime(t.mode === 'diario' ? Math.max(0, DIARIO.limite - t.seconds) : t.seconds)}</span>
+        </div>
+        <div class="progress"><span style="width:${((t.feedback ? t.idx + (checked ? 1 : 0) : answered) / total) * 100}%"></span></div>
+      </div>
+      <div class="card question">
+        <span class="q-source ${q.g ? 'gen' : 'exam'}">${q.g ? '📖 Del temario' : '📝 De examen'}</span>
+        <h3>${esc(q.q)}</h3>
+      </div>
+      <div class="options">${opts}</div>
+      ${feedback}
+      <div class="test-actions">${actions}</div>
+      ${!t.feedback ? `<div class="q-grid">${t.questions.map((_, i) => `<button class="q-dot ${t.answers[i] !== null ? 'done' : ''} ${i === t.idx ? 'current' : ''}" data-go="${i}">${i + 1}</button>`).join('')}</div>` : ''}`;
+
+    app().querySelectorAll('.option').forEach(b => b.onclick = () => {
+      const i = +b.dataset.i;
+      t.answers[t.idx] = (!t.feedback && t.answers[t.idx] === i) ? null : i;
+      render();
+    });
+    app().querySelectorAll('[data-go]').forEach(b => b.onclick = () => { t.idx = +b.dataset.go; render(); });
+    $('#btn-check')?.addEventListener('click', () => { t.checked[t.idx] = true; render(); });
+    $('#btn-prev')?.addEventListener('click', () => { t.idx--; render(); });
+    $('#btn-clear')?.addEventListener('click', () => { t.answers[t.idx] = null; render(); });
+    $('#btn-finish')?.addEventListener('click', () => confirmFinish());
+    $('#btn-next')?.addEventListener('click', () => {
+      if (last) return t.feedback ? finishTest() : confirmFinish();
+      t.idx++; render();
+    });
+  }
+
+  async function confirmFinish() {
+    const t = state.test, blank = t.answers.filter(a => a === null).length;
+    if (blank && !(await ask(`Tienes ${blank} pregunta${blank > 1 ? 's' : ''} en blanco. ¿Entregar igualmente?`, 'Entregar'))) return;
+    finishTest();
+  }
+
+  function finishTest() {
+    stopTimer();
+    if (state.test.mode === 'diario') return finishDaily();
+    const t = state.test, cfg = ASIGNATURAS[t.subject], subj = Store.subj(t.subject);
+    let correct = 0, wrong = 0, blank = 0;
+    t.questions.forEach((q, i) => {
+      const a = t.answers[i];
+      const rec = subj.q[q.id] ??= { s: 0, ok: 0, w: 0, last: null };
+      if (a === null) { blank++; return; }
+      rec.s++;
+      if (a === q.c) { correct++; rec.ok++; rec.last = 1; } else { wrong++; rec.w++; rec.last = 0; }
+    });
+    const total = t.questions.length;
+    const score = calcNota(cfg, correct, wrong, total);
+    const attempt = { mode: t.mode, date: Date.now(), score, correct, wrong, blank, total, time: t.seconds };
+    const prevSims = subj.attempts.filter(a => a.mode === 'simulacro');
+    attempt.record = t.mode === 'simulacro' && prevSims.length > 0 && score > Math.max(...prevSims.map(a => a.score));
+    subj.attempts.push(attempt);
+    marcarDia();
+    Store.save();
+    t.result = attempt;
+    go('results', {}, false);
+    comprobarLogros();
+  }
+
+  // ---------- RESULTADOS ----------
+  function renderResults() {
+    const t = state.test, r = t.result, cfg = ASIGNATURAS[t.subject];
+    const pass = r.score >= cfg.aprobado;
+    const msg = r.score >= 9 ? '¡Sobresaliente! Vas a por todas 💪'
+      : r.score >= 7 ? '¡Muy bien! Un par de repasos más y lo bordas.'
+      : pass ? 'Aprobado. Repasa tus fallos para subir nota.'
+      : 'Toca repasar. Usa "Mis fallos" para centrarte en lo que más cuesta.';
+    const mistakes = t.questions.map((q, i) => ({ q, a: t.answers[i] })).filter(x => x.a !== x.q.c);
+
+    app().innerHTML = `
+      <div class="card results">
+        <p class="badge">${MODE_NAMES[t.mode]}</p>
+        <div class="score ${pass ? 'pass' : 'fail'}"><span>${fmtNota(r.score)}</span><small>/10</small></div>
+        ${r.record ? '<p class="record">🏆 ¡Nuevo récord personal!</p>' : ''}
+        <p class="result-msg">${msg}</p>
+        <div class="stat-grid">
+          <div><b class="ok">${r.correct}</b><small>Aciertos</small></div>
+          <div><b class="ko">${r.wrong}</b><small>Fallos</small></div>
+          <div><b>${r.blank}</b><small>En blanco</small></div>
+          <div><b>${fmtTime(r.time)}</b><small>Tiempo</small></div>
+        </div>
+        ${cfg.penalizacion ? `<p class="hint">Nota = (aciertos − fallos/${cfg.penalizacion}) / ${r.total} × 10</p>` : ''}
+        <div class="row mt">
+          <button class="btn outline" id="btn-again">Repetir</button>
+          <button class="btn primary" id="btn-done">Continuar</button>
+        </div>
+      </div>
+      ${mistakes.length ? `
+      <h3 class="section-title">Revisión (${mistakes.length})</h3>
+      <div class="review-list">
+        ${mistakes.map(({ q, a }) => `
+          <div class="card review">
+            <p class="rq">${esc(q.q)}</p>
+            ${a !== null ? `<p class="ko">✗ ${LETRAS[a]}) ${esc(q.o[a])}</p>` : '<p class="muted">— En blanco</p>'}
+            <p class="ok">✓ ${LETRAS[q.c]}) ${esc(q.o[q.c])}</p>
+            ${q.e ? `<p class="exp">${esc(q.e)}</p>` : ''}
+            ${q.r ? `<p class="note">⚠️ ${esc(q.r)}</p>` : ''}
+          </div>`).join('')}
+      </div>` : ''}`;
+    $('#btn-again').onclick = () => startTest(t.subject, t.mode, t.tema);
+    $('#btn-done').onclick = () => go('subject', { subject: t.subject }, false);
+  }
+
+  // ---------- PROGRESO ----------
+  function renderStats() {
+    const id = state.subject, cfg = ASIGNATURAS[id], d = dominio(id);
+    const atts = Store.subj(id).attempts.slice().reverse();
+    const sims = atts.filter(a => a.mode === 'simulacro');
+    const avg = sims.length ? sims.reduce((s, a) => s + a.score, 0) / sims.length : null;
+    const pct = v => d.total ? Math.round(v / d.total * 100) : 0;
+    const chart = sims.slice(0, 12).reverse();
+    app().innerHTML = `
+      <div class="card">
+        <h3>Dominio del temario</h3>
+        <div class="stack-bar">
+          <span class="ok" style="width:${pct(d.dominadas)}%"></span>
+          <span class="mid" style="width:${pct(d.vistas - d.dominadas - d.fallos)}%"></span>
+          <span class="ko" style="width:${pct(d.fallos)}%"></span>
+        </div>
+        <ul class="legend">
+          <li><i class="ok"></i>Dominadas (2+ aciertos) <b>${d.dominadas}</b></li>
+          <li><i class="mid"></i>En progreso <b>${d.vistas - d.dominadas - d.fallos}</b></li>
+          <li><i class="ko"></i>Falladas la última vez <b>${d.fallos}</b></li>
+          <li><i></i>Sin ver <b>${d.total - d.vistas}</b></li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Simulacros</h3>
+        ${sims.length ? `
+          <p class="muted">${sims.length} hechos · media ${fmtNota(avg)} · mejor ${fmtNota(Math.max(...sims.map(a => a.score)))}</p>
+          <div class="bars">${chart.map(a => `<span class="${a.score >= cfg.aprobado ? 'pass' : 'fail'}" style="height:${Math.max(4, a.score * 10)}%" title="${fmtNota(a.score)}"><em>${a.score.toFixed(1)}</em></span>`).join('')}</div>
+        ` : '<p class="muted">Todavía no has hecho ningún simulacro.</p>'}
+      </div>
+      <div class="card">
+        <h3>Historial</h3>
+        ${atts.length ? `<table class="history"><tbody>${atts.slice(0, 30).map(a => `
+          <tr><td>${new Date(a.date).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' })}</td>
+          <td>${MODE_NAMES[a.mode]}</td><td>${a.correct}/${a.total}</td><td>${fmtTime(a.time)}</td>
+          <td class="${a.score >= cfg.aprobado ? 'ok' : 'ko'}"><b>${fmtNota(a.score)}</b></td></tr>`).join('')}</tbody></table>`
+        : '<p class="muted">Sin intentos todavía.</p>'}
+      </div>`;
+  }
+
+  // ---------- ESTUDIAR (flashcards y Anki) ----------
+  function renderEstudiar() {
+    const rows = Object.entries(ASIGNATURAS).map(([id, c]) => {
+      const ak = ankiEstado(id);
+      return `<button class="subject-card" data-deck="${id}" style="--c:${c.color}">
+        <span class="subject-icon">${c.icono}</span>
+        <span class="subject-info"><strong>${c.nombre}</strong>
+          <small>${ak.total} tarjetas · ${ak.aprendidas} aprendidas</small>
+          <span class="mini-bar"><span style="width:${ak.total ? Math.round(ak.aprendidas / ak.total * 100) : 0}%"></span></span></span>
+        <span class="subject-side">${ak.pend.length ? `<b class="due">${ak.pend.length}</b><small>pendientes</small>` : `<small>${ak.nuevas.length ? ak.nuevas.length + ' nuevas' : 'al día ✓'}</small>`}</span>
+      </button>`;
+    }).join('');
+    app().innerHTML = `${asistenteHTML()}
+      <h3 class="section-title">Tarjetas por asignatura</h3>
+      <div class="subject-list">${rows}</div>`;
+    bindAsistente();
+    app().querySelectorAll('[data-deck]').forEach(b => b.onclick = () => go('deck', { subject: b.dataset.deck }));
+  }
+
+  function renderDeck() {
+    const id = state.subject, ak = ankiEstado(id), temas = temasDe(id);
+    const nAnki = ak.pend.length + ak.nuevas.length;
+    app().innerHTML = `
+      <div class="mode-list">
+        <button class="mode-card primary" data-m="anki" ${nAnki ? '' : 'disabled'}>
+          <span class="mode-icon">🧠</span>
+          <span><strong>Modo Anki</strong>
+          <small>${nAnki ? `${ak.pend.length} para repasar · ${ak.nuevas.length} nuevas hoy` : '¡Al día! Vuelve mañana para las siguientes.'}</small>
+          <small>Repetición espaciada: cada tarjeta vuelve justo antes de que la olvides.</small></span>
+        </button>
+        <button class="mode-card" data-m="random">
+          <span class="mode-icon">🃏</span>
+          <span><strong>Flashcards al azar</strong><small>20 tarjetas de toda la asignatura, sin programar repasos</small></span>
+        </button>
+        <button class="mode-card" data-m="tema">
+          <span class="mode-icon">📚</span>
+          <span><strong>Flashcards por tema</strong><small>Todas las tarjetas de un tema</small></span>
+        </button>
+      </div>
+      <div class="card"><h3>Cómo funciona</h3>
+        <p class="muted">Cada tarjeta es una pregunta con su respuesta. Piensa la respuesta, dale la vuelta y sé sincero contigo:
+        en <b>Anki</b> eliges <i>Otra vez</i>, <i>Difícil</i>, <i>Bien</i> o <i>Fácil</i> y la app decide cuándo volver a enseñártela.
+        Cada día entran hasta ${NUEVAS_DIA} tarjetas nuevas por asignatura.</p>
+        <p class="muted mt">${ak.nuevasTotal} tarjetas sin empezar · ${ak.aprendidas} aprendidas de ${ak.total}</p></div>
+      <div id="modal-root"></div>`;
+    app().querySelectorAll('[data-m]').forEach(b => b.onclick = () => {
+      const m = b.dataset.m;
+      if (m === 'anki') return startAnki(id);
+      if (m === 'random') return startFlash(id, shuffle(cardsDe(id)).slice(0, 20), 'Al azar');
+      const cards = cardsDe(id);
+      $('#modal-root').innerHTML = `<div class="modal"><div class="modal-content"><h3>Elige un tema</h3>
+        <div class="tema-list">${temas.map((nombre, i) => { const t = String(i + 1), n = cards.filter(c => c.t === t).length;
+          return `<button class="tema-row" data-t="${t}" ${n ? '' : 'disabled'}><span class="tema-num">${t}</span><span class="tema-name">${esc(nombre)}<small>${n ? n + ' tarjetas' : 'Sin tarjetas'}</small></span></button>`; }).join('')}</div>
+        <button class="btn outline full" id="close-modal">Cancelar</button></div></div>`;
+      $('#close-modal').onclick = () => $('#modal-root').innerHTML = '';
+      $('#modal-root').querySelectorAll('[data-t]').forEach(r => r.onclick = () => startFlash(id, shuffle(cardsDe(id, r.dataset.t)), 'Tema ' + r.dataset.t));
+    });
+  }
+
+  function startFlash(id, cards, label) {
+    if (!cards.length) return;
+    state.flash = { subject: id, anki: false, label, queue: cards.slice(), idx: 0, flipped: false, sabia: 0, nosabia: 0, fallidas: [] };
+    go('flash');
+  }
+  function startAnki(id) {
+    const ak = ankiEstado(id);
+    const queue = shuffle(ak.pend).concat(ak.nuevas);
+    if (!queue.length) return;
+    state.subject = id;
+    state.flash = { subject: id, anki: true, label: 'Anki', queue, idx: 0, flipped: false, done: 0, cont: [0, 0, 0, 0] };
+    go('flash');
+  }
+
+  function renderFlash() {
+    const f = state.flash;
+    if (f.idx >= f.queue.length) return renderFlashEnd();
+    const c = f.queue[f.idx], total = f.queue.length;
+    const srs = Store.data.srs[c.id];
+    let botones;
+    if (!f.flipped) botones = `<button class="btn primary full" id="btn-flip">Mostrar respuesta</button>`;
+    else if (f.anki) botones = `<div class="anki-btns">${['Otra vez', 'Difícil', 'Bien', 'Fácil'].map((l, r) => `<button class="anki-btn a${r}" data-r="${r}"><b>${l}</b><small>${fmtIvl(proximo(srs, r).ivl)}</small></button>`).join('')}</div>`;
+    else botones = `<div class="row"><button class="btn outline ko-btn" data-k="0">✗ No lo sabía</button><button class="btn primary" data-k="1">✓ Lo sabía</button></div>`;
+    app().innerHTML = `
+      <div class="test-top"><div class="test-meta">
+        <span class="badge">${esc(f.label)}</span><span class="badge">${f.idx + 1}/${total}</span>
+        ${f.anki ? `<span class="badge">${srs ? '🔁 Repaso' : '✨ Nueva'}</span>` : ''}</div>
+        <div class="progress"><span style="width:${f.idx / total * 100}%"></span></div></div>
+      <div class="flashcard ${f.flipped ? 'flipped' : ''}" id="fc">
+        <div class="fc-face fc-front"><span class="fc-label">Pregunta${c.t ? ' · Tema ' + esc(c.t) : ''}</span><h3>${esc(c.front)}</h3><span class="fc-hint">Toca para ver la respuesta</span></div>
+        <div class="fc-face fc-back"><span class="fc-label">Respuesta</span><p class="fc-q">${esc(c.front)}</p><h3>${esc(c.back)}</h3>
+          ${c.e ? `<p class="exp">${esc(c.e)}</p>` : ''}${c.r ? `<p class="note">⚠️ ${esc(c.r)}</p>` : ''}</div>
+      </div>
+      <div class="test-actions">${botones}</div>`;
+    const flip = () => { if (!f.flipped) { f.flipped = true; renderFlash(); } };
+    $('#fc').onclick = flip;
+    $('#btn-flip')?.addEventListener('click', flip);
+    app().querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
+      const r = +b.dataset.r, d = hoy();
+      if (!srs) { const n = Store.data.ankiNew[f.subject]; Store.data.ankiNew[f.subject] = { day: d, n: (n && n.day === d ? n.n : 0) + 1 }; }
+      Store.data.srs[c.id] = proximo(srs, r);
+      Store.data.reviews++; f.cont[r]++;
+      if (r === 0) f.queue.splice(Math.min(f.idx + 4, f.queue.length), 0, c); // vuelve en esta sesión
+      else f.done++;
+      marcarDia(); Store.save();
+      f.idx++; f.flipped = false; renderFlash();
+    });
+    app().querySelectorAll('[data-k]').forEach(b => b.onclick = () => {
+      if (b.dataset.k === '1') f.sabia++; else { f.nosabia++; f.fallidas.push(c); }
+      Store.data.flashSeen++; marcarDia(); Store.save();
+      f.idx++; f.flipped = false; renderFlash();
+    });
+  }
+
+  function renderFlashEnd() {
+    const f = state.flash, cfg = ASIGNATURAS[f.subject];
+    $('#bottom-nav').classList.remove('hidden');
+    comprobarLogros();
+    const resumen = f.anki
+      ? `<p class="result-msg">Has repasado <b>${f.done}</b> tarjetas.</p>
+         <div class="stat-grid"><div><b class="ko">${f.cont[0]}</b><small>Otra vez</small></div><div><b>${f.cont[1]}</b><small>Difícil</small></div><div><b class="ok">${f.cont[2]}</b><small>Bien</small></div><div><b class="ok">${f.cont[3]}</b><small>Fácil</small></div></div>
+         <p class="hint">Mañana te esperan las que toquen. ¡Constancia!</p>`
+      : `<p class="result-msg">${f.sabia} de ${f.sabia + f.nosabia} las sabías.</p>
+         <div class="stat-grid"><div><b class="ok">${f.sabia}</b><small>Lo sabía</small></div><div><b class="ko">${f.nosabia}</b><small>No lo sabía</small></div></div>`;
+    app().innerHTML = `<div class="card results"><p class="badge">${cfg.icono} ${esc(cfg.nombre)}</p><h2 class="mt">${f.anki ? '¡Sesión completada! 🎉' : 'Fin de las tarjetas'}</h2>${resumen}
+      <div class="row mt">${!f.anki && f.fallidas.length ? '<button class="btn outline" id="btn-rep">Repetir las que fallé</button>' : ''}<button class="btn primary" id="btn-ok">Continuar</button></div></div>`;
+    $('#btn-ok').onclick = () => go('deck', { subject: f.subject }, false);
+    $('#btn-rep')?.addEventListener('click', () => startFlash(f.subject, shuffle(f.fallidas), 'Repaso de fallos'));
+  }
+
+  // ---------- LOGROS (vista) ----------
+  function renderLogros() {
+    const id = state.logroSubj || Object.keys(ASIGNATURAS)[0], cfg = ASIGNATURAS[id], m = medallas(id);
+    const r = rachas(), glob = logrosGlobales();
+    const tabs = Object.entries(ASIGNATURAS).map(([k, c]) => `<button class="chip ${k === id ? 'active' : ''}" data-ls="${k}" style="--c:${c.color}">${c.icono} ${c.nombre.split(' ')[0]}</button>`).join('');
+    const fila = x => {
+      const max = x.th[2] || 1, pct = Math.min(100, x.cur / max * 100);
+      return `<div class="ach-row ${x.level ? '' : 'locked'}">
+        <div class="ach-img">${x.img ? `<img src="${x.img}" alt="">` : `<span>${x.icon}</span>`}${x.level ? `<i class="tier-badge" style="background:${TIER_COL[x.level - 1]}">${TIER[x.level - 1]}</i>` : ''}</div>
+        <div class="ach-info"><strong>${x.name}</strong><small>${x.how}</small>
+          <div class="tiers">${x.th.map((t, i) => `<span class="tier ${x.cur >= t && t > 0 ? 'on' : ''}" style="--tc:${TIER_COL[i]}">${TIER[i]} · ${t}</span>`).join('')}</div>
+          <div class="mini-bar"><span style="width:${pct}%"></span></div><small>${x.cur} de ${max} ${x.unit}</small></div></div>`;
+    };
+    app().innerHTML = `
+      <section class="streak-card card">
+        <div><b>🔥 ${r.actual}</b><small>racha actual</small></div>
+        <div><b>${r.mejor}</b><small>mejor racha</small></div>
+        <div><b>${(Store.data.unlocked || []).length}</b><small>logros</small></div>
+      </section>
+      <div class="chips">${tabs}</div>
+      <div class="card" style="--c:${cfg.color}">${m.rows.map(fila).join('')}</div>
+      <div class="trophies">
+        <div class="trophy ${m.superate ? '' : 'locked'}"><img src="icons/logro_superate.png" alt=""><strong>¡Supérate!</strong><small>5 simulacros aprobados seguidos, cada uno más rápido</small></div>
+        <div class="trophy ${m.platino ? '' : 'locked'}"><img src="icons/logro_platino.png" alt=""><strong>Platino</strong><small>Oro en todo lo de ${esc(cfg.nombre)}</small></div>
+      </div>
+      <h3 class="section-title">Logros generales</h3>
+      <div class="glob-grid">${glob.map(g => `<div class="glob ${g.ok ? '' : 'locked'}"><span>${g.icon}</span><strong>${g.name}</strong><small>${g.desc}</small>${!g.ok && g.max ? `<div class="mini-bar"><span style="width:${Math.min(100, g.cur / g.max * 100)}%"></span></div>` : ''}</div>`).join('')}</div>`;
+    app().querySelectorAll('[data-ls]').forEach(b => b.onclick = () => { state.logroSubj = b.dataset.ls; renderLogros(); });
+  }
+
+  // ---------- SIMULACRO DIARIO ----------
+  const diaHoy = () => new Intl.DateTimeFormat('en-CA', { timeZone: DIARIO.zona }).format(new Date());
+  const sumaDias = (s, n) => { const d = new Date(s + 'T12:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+  const lunesDe = s => { const w = new Date(s + 'T12:00:00Z').getUTCDay(); return sumaDias(s, -((w + 6) % 7)); };
+  const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+  const fmtDia = s => { const [y, m, d] = s.split('-'); return `${+d} de ${MESES[m - 1]}`; };
+  function periodo(tipo, off) {
+    const h = diaHoy();
+    if (tipo === 'dia') { const d = sumaDias(h, -off); return { desde: d, hasta: d, label: off === 0 ? 'Hoy' : off === 1 ? 'Ayer' : fmtDia(d) }; }
+    if (tipo === 'semana') { const l = sumaDias(lunesDe(h), -7 * off); const f = sumaDias(l, 6); return { desde: l, hasta: f, label: off === 0 ? 'Esta semana' : `${fmtDia(l)} – ${fmtDia(f)}` }; }
+    const [y, m] = h.split('-').map(Number), t = new Date(Date.UTC(y, m - 1 - off, 1));
+    const desde = t.toISOString().slice(0, 10), hasta = sumaDias(new Date(Date.UTC(t.getUTCFullYear(), t.getUTCMonth() + 1, 1)).toISOString().slice(0, 10), -1);
+    return { desde, hasta, label: off === 0 ? 'Este mes' : `${MESES[t.getUTCMonth()]} ${t.getUTCFullYear()}` };
+  }
+  // Mismas preguntas para todo el mundo: barajado con semilla = día + asignatura
+  function semilla(str) { let h = 2166136261; for (const c of str) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+  function preguntasDiario(asig, dia) {
+    let s = semilla(`${dia}|${asig}`);
+    const rnd = () => { s = (s + 0x6D2B79F5) >>> 0; let t = s; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    const pool = preguntasDe(asig).filter(q => !q.r).sort((a, b) => a.id - b.id);
+    for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+    return pool.slice(0, DIARIO.preguntas);
+  }
+  const claveDiario = (asig, dia = diaHoy()) => `${dia}|${asig}`;
+  const miDiario = asig => Store.data.diario[claveDiario(asig)];
+
+  function startDaily(asig) {
+    const dia = diaHoy();
+    Store.data.diario[claveDiario(asig, dia)] = { started: Date.now() }; // salir a mitad gasta el intento
+    Store.save();
+    const questions = preguntasDiario(asig, dia);
+    state.test = { subject: asig, mode: 'diario', dia, feedback: false, questions, answers: Array(questions.length).fill(null), checked: Array(questions.length).fill(false), idx: 0, seconds: 0 };
+    stopTimer();
+    state.timer = setInterval(() => {
+      const t = state.test; t.seconds++;
+      const el = $('#timer'); if (el) el.textContent = fmtTime(Math.max(0, DIARIO.limite - t.seconds));
+      if (t.seconds >= DIARIO.limite) { closeModals(); finishTest(); }
+    }, 1000);
+    go('test', { subject: asig });
+  }
+  const closeModals = () => document.querySelectorAll('.modal').forEach(m => m.remove());
+
+  function finishDaily() {
+    const t = state.test, asig = t.subject, subj = Store.subj(asig);
+    let aciertos = 0, fallos = 0;
+    t.questions.forEach((q, i) => {
+      const a = t.answers[i]; if (a === null) return;
+      const rec = subj.q[q.id] ??= { s: 0, ok: 0, w: 0, last: null };
+      rec.s++;
+      if (a === q.c) { aciertos++; rec.ok++; rec.last = 1; } else { fallos++; rec.w++; rec.last = 0; }
+    });
+    const tiempo = Math.min(DIARIO.limite, Math.max(10, t.seconds));
+    const r = { aciertos, fallos, tiempo, puntos: Ranking.puntos(aciertos, fallos, tiempo), nombre: Store.data.nombre, enviado: false, fin: Date.now() };
+    Store.data.diario[claveDiario(asig, t.dia)] = r;
+    marcarDia(); Store.save();
+    t.result = r;
+    go('diariofin', {}, false);
+    enviarDiario(asig, t.dia);
+    comprobarLogros();
+  }
+  async function enviarDiario(asig, dia) {
+    const r = Store.data.diario[claveDiario(asig, dia)];
+    if (!r || r.enviado || dia !== diaHoy()) return;
+    try {
+      await Ranking.enviar({ dia, asig, nombre: r.nombre, device: Store.data.device, aciertos: r.aciertos, fallos: r.fallos, tiempo_s: r.tiempo });
+      r.enviado = true;
+    } catch (e) {
+      if (e.message === 'ya') { r.enviado = true; r.duplicado = true; } else r.error = true;
+    }
+    Store.save();
+    if (['diariofin', 'ranking'].includes(state.view)) render();
+  }
+
+  function renderDiarioFin() {
+    const t = state.test, r = t.result, cfg = ASIGNATURAS[t.subject];
+    const estado = r.enviado ? (r.duplicado ? '⚠️ Ese nombre ya ha jugado hoy en esta asignatura: este resultado no cuenta.' : (Ranking.online ? '✅ Enviado al ranking' : '📱 Guardado en este móvil (ranking sin conectar)'))
+      : r.error ? '❌ No se pudo enviar. Lo reintento al abrir el Diario.' : '⏳ Enviando…';
+    app().innerHTML = `
+      <div class="card results">
+        <p class="badge">${cfg.icono} Diario · ${esc(fmtDia(t.dia))}</p>
+        <div class="score pass"><span>${r.puntos}</span><small>puntos</small></div>
+        <p class="result-msg">${estado}</p>
+        <div class="stat-grid">
+          <div><b class="ok">${r.aciertos}</b><small>Aciertos</small></div>
+          <div><b class="ko">${r.fallos}</b><small>Fallos</small></div>
+          <div><b>${t.questions.length - r.aciertos - r.fallos}</b><small>En blanco</small></div>
+          <div><b>${fmtTime(r.tiempo)}</b><small>Tiempo</small></div>
+        </div>
+        <p class="hint">Las soluciones se ven mañana, para no chafar el reto a nadie.</p>
+        <button class="btn primary full mt" id="btn-rk">Ver ranking</button>
+      </div>`;
+    $('#btn-rk').onclick = () => go('ranking', { rk: { ...(state.rk || {}), asig: t.subject, tipo: 'dia', off: 0 } }, false);
+  }
+
+  function renderRanking() {
+    state.rk ??= { asig: Object.keys(ASIGNATURAS)[0], tipo: 'dia', off: 0 };
+    const rk = state.rk, cfg = ASIGNATURAS[rk.asig], mio = miDiario(rk.asig), hoyS = diaHoy();
+    if (mio && !mio.enviado && mio.aciertos !== undefined) enviarDiario(rk.asig, hoyS);
+    const tabs = Object.entries(ASIGNATURAS).map(([k, c]) => `<button class="chip ${k === rk.asig ? 'active' : ''}" data-ra="${k}" style="--c:${c.color}">${c.icono} ${c.nombre.split(' ')[0]}${miDiario(k)?.aciertos !== undefined ? ' ✓' : ''}</button>`).join('');
+    let reto;
+    if (mio && mio.aciertos !== undefined) reto = `<p>Hoy has hecho <b>${mio.puntos} puntos</b> (${mio.aciertos} aciertos, ${fmtTime(mio.tiempo)}).</p><p class="muted">Vuelve mañana a por otro.</p>`;
+    else if (mio) reto = `<p>Saliste del reto de hoy antes de entregarlo, así que este intento se ha perdido.</p><p class="muted">Vuelve mañana.</p>`;
+    else reto = `
+      <p class="muted">${DIARIO.preguntas} preguntas, iguales para toda la clase. Un intento al día y ${DIARIO.limite / 60} minutos. Puntúan los aciertos (3 fallos restan 1) y la rapidez.</p>
+      <label class="name-field"><span>Tu nombre en el ranking</span><input id="rk-name" maxlength="20" placeholder="Ej.: Lucía G." value="${esc(Store.data.nombre || '')}"></label>
+      <button class="btn primary full mt" id="btn-daily">Empezar el reto de ${esc(cfg.nombre)}</button>`;
+    const p = periodo(rk.tipo, rk.off);
+    const tipos = { dia: 'Día', semana: 'Semana', mes: 'Mes' };
+    app().innerHTML = `
+      <div class="chips">${tabs}</div>
+      <div class="card daily-card" style="--c:${cfg.color}">
+        <h3>${cfg.icono} Reto diario · ${esc(fmtDia(hoyS))}</h3>${reto}
+        <button class="btn ghost full" id="btn-ayer">Ver las soluciones de ayer</button>
+      </div>
+      ${Ranking.online ? '' : '<p class="note-box">📱 Ranking sin conectar: de momento solo ves tus propios resultados en este móvil.</p>'}
+      <div class="card">
+        <div class="seg">${Object.entries(tipos).map(([k, v]) => `<button class="${k === rk.tipo ? 'active' : ''}" data-rt="${k}">${v}</button>`).join('')}</div>
+        <div class="period"><button class="btn ghost" id="rk-prev">‹</button><strong>${esc(p.label)}</strong><button class="btn ghost" id="rk-next" ${rk.off === 0 ? 'disabled' : ''}>›</button></div>
+        <div id="rk-list"><p class="muted center">Cargando…</p></div>
+      </div>`;
+    app().querySelectorAll('[data-ra]').forEach(b => b.onclick = () => { rk.asig = b.dataset.ra; renderRanking(); });
+    app().querySelectorAll('[data-rt]').forEach(b => b.onclick = () => { rk.tipo = b.dataset.rt; rk.off = 0; renderRanking(); });
+    $('#rk-prev').onclick = () => { rk.off++; renderRanking(); };
+    $('#rk-next').onclick = () => { if (rk.off > 0) { rk.off--; renderRanking(); } };
+    $('#btn-daily')?.addEventListener('click', async () => {
+      const nombre = $('#rk-name').value.trim().replace(/\s+/g, ' ');
+      if (nombre.length < 2) { $('#rk-name').focus(); $('#rk-name').classList.add('bad'); return; }
+      if (!(await ask(`¿Empezar el reto de ${cfg.nombre} como "${nombre}"? Tienes un solo intento hoy: si sales antes de entregar, lo pierdes.`, 'Empezar'))) return;
+      Store.data.nombre = nombre; Store.save();
+      startDaily(rk.asig);
+    });
+    $('#btn-ayer').onclick = () => go('ayer');
+    cargarRanking(rk.asig, p, `${rk.asig}|${rk.tipo}|${rk.off}`);
+  }
+  async function cargarRanking(asig, p, tag) {
+    const box = () => state.view === 'ranking' && `${state.rk.asig}|${state.rk.tipo}|${state.rk.off}` === tag && $('#rk-list');
+    let filas;
+    try { filas = await Ranking.leer(asig, p.desde, p.hasta); }
+    catch { const b = box(); if (b) b.innerHTML = '<p class="muted center">No se pudo cargar el ranking. Revisa la conexión.</p>'; return; }
+    // Agrupa por nombre: suma de puntos del periodo (en el día, una fila por persona)
+    const por = new Map();
+    for (const f of filas) {
+      if (f.dia < p.desde || f.dia > p.hasta) continue;
+      const k = f.nombre.trim().toLowerCase();
+      const x = por.get(k) || { nombre: f.nombre.trim(), puntos: 0, aciertos: 0, tiempo: 0, retos: 0 };
+      x.puntos += f.puntos; x.aciertos += f.aciertos; x.tiempo += f.tiempo_s; x.retos++;
+      por.set(k, x);
+    }
+    const lista = [...por.values()].sort((a, b) => b.puntos - a.puntos || a.tiempo - b.tiempo);
+    const yo = (Store.data.nombre || '').trim().toLowerCase();
+    const miPos = lista.findIndex(x => x.nombre.toLowerCase() === yo);
+    const medal = i => ['🥇', '🥈', '🥉'][i] || `${i + 1}.`;
+    const fila = (x, i) => `<li class="${x.nombre.toLowerCase() === yo ? 'me' : ''}"><span class="pos">${medal(i)}</span><span class="who">${esc(x.nombre)}<small>${state.rk.tipo === 'dia' ? `${x.aciertos} aciertos · ${fmtTime(x.tiempo)}` : `${x.retos} reto${x.retos > 1 ? 's' : ''}`}</small></span><b>${x.puntos}</b></li>`;
+    const b = box(); if (!b) return;
+    b.innerHTML = lista.length
+      ? `<ol class="rank-list">${lista.slice(0, 10).map(fila).join('')}</ol>${miPos >= 10 ? `<ol class="rank-list mine">${fila(lista[miPos], miPos)}</ol>` : ''}<p class="muted center small">${lista.length} participante${lista.length > 1 ? 's' : ''}</p>`
+      : '<p class="muted center">Nadie ha jugado todavía en este periodo.</p>';
+  }
+
+  // Soluciones del reto de ayer
+  function renderAyer() {
+    const asig = state.rk.asig, dia = sumaDias(diaHoy(), -1), qs = preguntasDiario(asig, dia), cfg = ASIGNATURAS[asig];
+    app().innerHTML = `<h3 class="section-title">${cfg.icono} Soluciones del ${esc(fmtDia(dia))}</h3><div class="review-list">${qs.map((q, i) => `
+      <div class="card review"><p class="rq">${i + 1}. ${esc(q.q)}</p><p class="ok">✓ ${LETRAS[q.c]}) ${esc(q.o[q.c])}</p>${q.e ? `<p class="exp">${esc(q.e)}</p>` : ''}</div>`).join('')}</div>`;
+  }
+
+  // ---------- AJUSTES ----------
+  function renderSettings() {
+    const s = Store.data.settings;
+    app().innerHTML = `
+      <div class="card">
+        <h3>Apariencia</h3>
+        <label class="setting"><span>Modo oscuro</span><input type="checkbox" id="set-dark" ${s.theme === 'dark' ? 'checked' : ''}></label>
+        <label class="setting"><span>Tamaño de letra</span>
+          <select id="set-font">
+            ${['small', 'normal', 'large'].map(f => `<option value="${f}" ${s.font === f ? 'selected' : ''}>${{ small: 'Pequeña', normal: 'Normal', large: 'Grande' }[f]}</option>`).join('')}
+          </select>
+        </label>
+      </div>
+      <div class="card">
+        <h3>Datos</h3>
+        <p class="muted">Tu progreso se guarda solo en este dispositivo.</p>
+        <button class="btn danger full" id="btn-reset">Borrar todo mi progreso</button>
+      </div>
+      <p class="muted center">EnferTest 3º · ${BANCO.length} preguntas</p>`;
+    $('#set-dark').onchange = e => { s.theme = e.target.checked ? 'dark' : 'light'; Store.save(); applySettings(); };
+    $('#set-font').onchange = e => { s.font = e.target.value; Store.save(); applySettings(); };
+    $('#btn-reset').onclick = async () => {
+      if (!(await ask('¿Seguro? Se borrarán todos tus intentos y estadísticas.', 'Borrar'))) return;
+      try { localStorage.removeItem(KEY); } catch {} Store.load(); applySettings(); go('home', {}, false);
+    };
+  }
+
+  function renderSoon() {
+    const what = state.soon;
+    const info = {
+      ranking: ['🥇', 'Simulacro diario', 'Un simulacro al día por asignatura, igual para todos, con ranking top 10 y histórico. Llega en el paso 3.']
+    }[what];
+    app().innerHTML = `<div class="card soon"><span class="soon-icon">${info[0]}</span><h3>${info[1]}</h3><p class="muted">${info[2]}</p></div>`;
+  }
+
+  function applySettings() {
+    const s = Store.data.settings;
+    document.body.className = `theme-${s.theme} font-${s.font}`;
+    $('meta[name=theme-color]').content = s.theme === 'dark' ? '#121212' : '#2e7d32';
+  }
+
+  // ---------- INICIO APP ----------
+  document.addEventListener('DOMContentLoaded', () => {
+    Store.load();
+    applySettings();
+    comprobarLogros(true);
+    $('#btn-back').onclick = back;
+    document.querySelectorAll('.nav-btn').forEach(b => b.onclick = async () => {
+      const v = b.dataset.view;
+      if (state.view === 'test' && !(await ask(state.test.mode === 'diario' ? '¿Salir del reto? Perderás el intento de hoy.' : '¿Salir del test? Se perderá el progreso.', 'Salir'))) return;
+      stopTimer();
+      history.length = 0;
+      go(v, { subject: null }, false);
+    });
+    render();
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  });
+})();
