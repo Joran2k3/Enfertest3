@@ -333,3 +333,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .rank-list b { font-size: 1.1em; color: var(--primary); }
 .rank-list.mine { border-top: 2px dashed var(--border); margin-top: .3rem; }
 .small { font-size: .82em; }
+.glob.esp { align-items: center; text-align: center; }
+.glob.esp img { width: 64px; height: 64px; margin-bottom: .2rem; }
+.glob.esp.locked img { filter: grayscale(1); opacity: .4; }
+.glob.esp .mini-bar { width: 100%; }

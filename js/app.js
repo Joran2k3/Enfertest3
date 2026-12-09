@@ -109,6 +109,49 @@
   const fmtIvl = d => d === 0 ? '<10 min' : d === 1 ? '1 día' : d < 30 ? `${d} días` : d < 365 ? `${Math.round(d / 30)} mes${Math.round(d / 30) > 1 ? 'es' : ''}` : `${(d / 365).toFixed(1).replace('.', ',')} años`;
 
   // ---------- LOGROS ----------
+  // Logros propios de cada asignatura. tema: dominar ese tema (80 % acertadas la última vez)
+  const ESPECIALES = {
+    psiquiatria: [
+      { k: 'sueno', name: 'Guardián del sueño', desc: 'Domina el tema de trastornos del sueño', tema: '5' },
+      { k: 'pastilla', name: 'Mente farmacológica', desc: 'Domina farmacoterapia y psicoterapia', tema: '10' },
+      { k: 'cerebro', name: 'Diván de oro', desc: 'Acierta 150 preguntas de Psiquiatría', aciertos: 150 }
+    ],
+    etica: [
+      { k: 'candado', name: 'Secreto profesional', desc: 'Domina confidencialidad y secreto profesional', tema: '8' },
+      { k: 'firma', name: 'Consentimiento firmado', desc: 'Domina información y consentimiento informado', tema: '7' },
+      { k: 'balanza', name: 'Juez de la bioética', desc: 'Saca un 9 o más en un simulacro de Ética', nota: 9, veces: 1 }
+    ],
+    obstetricia: [
+      { k: 'pie', name: 'Matrona de honor', desc: 'Domina el tema del parto', tema: '13' },
+      { k: 'ciclo', name: 'Ciclo perfecto', desc: 'Domina el ciclo menstrual', tema: '3' },
+      { k: 'calendario', name: 'Nueve meses', desc: 'Estudia Obstetricia en 9 días distintos', dias: 9 }
+    ],
+    clinica_iii: [
+      { k: 'ecg', name: 'Ritmo sinusal', desc: 'Domina las arritmias cardíacas', tema: '9' },
+      { k: 'ictus', name: 'Código ictus', desc: 'Domina los accidentes cerebrovasculares', tema: '4' },
+      { k: 'gota', name: 'Dulce control', desc: 'Domina diabetes y sus complicaciones', tema: '12' }
+    ],
+    gestion: [
+      { k: 'calidad', name: 'Calidad total', desc: 'Domina calidad asistencial', tema: '10' },
+      { k: 'escudo', name: 'Paciente seguro', desc: 'Domina gestión del riesgo y seguridad del paciente', tema: '11' },
+      { k: 'grafica', name: 'Gestión de 10', desc: 'Saca un 8 o más en 3 simulacros de Gestión', nota: 8, veces: 3 }
+    ]
+  };
+  function especiales(id) {
+    const subj = Store.subj(id), st = subj.q, cfg = ASIGNATURAS[id];
+    const lista = (ESPECIALES[id] || []).map(e => {
+      let cur, max;
+      if (e.tema) { const qs = preguntasDe(id).filter(q => q.t === e.tema); cur = qs.filter(q => st[q.id] && st[q.id].last === 1).length; max = Math.ceil(qs.length * 0.8); }
+      else if (e.aciertos) { cur = Object.values(st).reduce((n, r) => n + r.ok, 0); max = e.aciertos; }
+      else if (e.nota) { cur = subj.attempts.filter(a => a.mode === 'simulacro' && a.score >= e.nota).length; max = e.veces; }
+      else if (e.dias) { cur = new Set(subj.attempts.map(a => new Date(a.date).toDateString())).size; max = e.dias; }
+      return { ...e, img: `icons/logros/${id}_${e.k}.svg`, cur: Math.min(cur, max), max, ok: max > 0 && cur >= max };
+    });
+    const retos = Object.entries(Store.data.diario || {}).filter(([k, v]) => k.endsWith('|' + id) && v.aciertos !== undefined).length;
+    lista.push({ k: 'reto', name: 'Habitual del reto', desc: `Completa 5 retos diarios de ${cfg.nombre}`, img: `icons/logros/${id}_reto.svg`, cur: Math.min(retos, 5), max: 5, ok: retos >= 5 });
+    return lista;
+  }
+
   const TIER = ['Bronce', 'Plata', 'Oro'], TIER_COL = ['#cd7f32', '#a8a9ad', '#e6b800'];
   function medallas(id) {
     const cfg = ASIGNATURAS[id], subj = Store.subj(id), atts = subj.attempts;
@@ -127,10 +170,10 @@
     });
     const n = temasCon.length;
     const rows = [
-      { key: 'temas', img: 'icons/logro_temas.png', icon: '📚', name: 'Temas aprobados', cur: temasAprob, th: [Math.ceil(n * 0.4), Math.ceil(n * 0.7), n], unit: 'temas', how: 'Aprueba el test de cada tema' },
-      { key: 'sim', img: 'icons/logro_simulacros.png', icon: '📝', name: 'Simulacros aprobados', cur: simAprob, th: [5, 10, 15], unit: 'simulacros', how: 'Aprueba simulacros completos' },
-      { key: 'rep', img: 'icons/logro_repasos.png', icon: '⚡', name: 'Repasos aprobados', cur: repAprob, th: [10, 25, 50], unit: 'repasos', how: 'Aprueba repasos rápidos, de fallos o de preguntas sin ver' },
-      { key: 'anki', img: null, icon: '🃏', name: 'Tarjetas aprendidas', cur: ak.aprendidas, th: [Math.ceil(ak.total * 0.2), Math.ceil(ak.total * 0.5), Math.ceil(ak.total * 0.8)], unit: 'tarjetas', how: 'Tarjetas de Anki con intervalo de 7 días o más' }
+      { key: 'temas', img: 'icons/logros/temas.svg', icon: '📚', name: 'Temas aprobados', cur: temasAprob, th: [Math.ceil(n * 0.4), Math.ceil(n * 0.7), n], unit: 'temas', how: 'Aprueba el test de cada tema' },
+      { key: 'sim', img: 'icons/logros/simulacros.svg', icon: '📝', name: 'Simulacros aprobados', cur: simAprob, th: [5, 10, 15], unit: 'simulacros', how: 'Aprueba simulacros completos' },
+      { key: 'rep', img: 'icons/logros/repasos.svg', icon: '⚡', name: 'Repasos aprobados', cur: repAprob, th: [10, 25, 50], unit: 'repasos', how: 'Aprueba repasos rápidos, de fallos o de preguntas sin ver' },
+      { key: 'anki', img: 'icons/logros/anki.svg', icon: '🃏', name: 'Tarjetas aprendidas', cur: ak.aprendidas, th: [Math.ceil(ak.total * 0.2), Math.ceil(ak.total * 0.5), Math.ceil(ak.total * 0.8)], unit: 'tarjetas', how: 'Tarjetas de Anki con intervalo de 7 días o más' }
     ];
     rows.forEach(r => { r.level = r.th.filter(t => r.cur >= t && t > 0).length; });
     const platino = rows.every(r => r.level === 3);
@@ -171,6 +214,7 @@
       m.rows.forEach(r => { for (let l = 1; l <= r.level; l++) out.push({ key: `${id}_${r.key}_${l}`, icon: r.icon, name: `${r.name} · ${TIER[l - 1]}`, sub: cfg.nombre }); });
       if (m.superate) out.push({ key: `${id}_superate`, icon: '⏱️', name: '¡Supérate!', sub: cfg.nombre });
       if (m.platino) out.push({ key: `${id}_platino`, icon: '💎', name: 'Platino', sub: cfg.nombre });
+      especiales(id).filter(e => e.ok).forEach(e => out.push({ key: `${id}_x_${e.k}`, icon: '🏅', name: e.name, sub: cfg.nombre }));
     }
     logrosGlobales().filter(g => g.ok).forEach(g => out.push({ key: g.key, icon: g.icon, name: g.name, sub: g.desc }));
     return out;
@@ -757,9 +801,11 @@
       <div class="chips">${tabs}</div>
       <div class="card" style="--c:${cfg.color}">${m.rows.map(fila).join('')}</div>
       <div class="trophies">
-        <div class="trophy ${m.superate ? '' : 'locked'}"><img src="icons/logro_superate.png" alt=""><strong>¡Supérate!</strong><small>5 simulacros aprobados seguidos, cada uno más rápido</small></div>
-        <div class="trophy ${m.platino ? '' : 'locked'}"><img src="icons/logro_platino.png" alt=""><strong>Platino</strong><small>Oro en todo lo de ${esc(cfg.nombre)}</small></div>
+        <div class="trophy ${m.superate ? '' : 'locked'}"><img src="icons/logros/superate.svg" alt=""><strong>¡Supérate!</strong><small>5 simulacros aprobados seguidos, cada uno más rápido</small></div>
+        <div class="trophy ${m.platino ? '' : 'locked'}"><img src="icons/logros/platino.svg" alt=""><strong>Platino</strong><small>Oro en todo lo de ${esc(cfg.nombre)}</small></div>
       </div>
+      <h3 class="section-title">Especiales de ${esc(cfg.nombre)}</h3>
+      <div class="glob-grid">${especiales(id).map(e => `<div class="glob esp ${e.ok ? '' : 'locked'}"><img src="${e.img}" alt=""><strong>${e.name}</strong><small>${e.desc}</small>${!e.ok ? `<div class="mini-bar"><span style="width:${e.max ? e.cur / e.max * 100 : 0}%"></span></div><small>${e.cur} de ${e.max}</small>` : ''}</div>`).join('')}</div>
       <h3 class="section-title">Logros generales</h3>
       <div class="glob-grid">${glob.map(g => `<div class="glob ${g.ok ? '' : 'locked'}"><span>${g.icon}</span><strong>${g.name}</strong><small>${g.desc}</small>${!g.ok && g.max ? `<div class="mini-bar"><span style="width:${Math.min(100, g.cur / g.max * 100)}%"></span></div>` : ''}</div>`).join('')}</div>`;
     app().querySelectorAll('[data-ls]').forEach(b => b.onclick = () => { state.logroSubj = b.dataset.ls; renderLogros(); });
