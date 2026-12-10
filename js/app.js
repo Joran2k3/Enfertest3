@@ -7,11 +7,19 @@
   const LETRAS = 'ABCDEFGH';
 
   // ---------- ALMACENAMIENTO ----------
-  const KEY = 'enfertest3';
+  // El progreso vive en localStorage con una clave fija que las actualizaciones NUNCA borran
+  // (el service worker solo limpia su caché de archivos). Además se guarda una copia
+  // espejo por si algo saliera mal, y DATA_V permite migrar el formato en el futuro.
+  const KEY = 'enfertest3', KEY_RESPALDO = 'enfertest3-respaldo', DATA_V = 1;
+  const leer = k => { try { const x = JSON.parse(localStorage.getItem(k)); return x && typeof x === 'object' ? x : null; } catch { return null; } };
   const Store = {
     data: null,
     load() {
-      try { this.data = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { this.data = {}; }
+      this.data = leer(KEY);
+      let recuperado = false;
+      if (!this.data) { const r = leer(KEY_RESPALDO); this.data = r ? (recuperado = true, r) : {}; } // datos dañados: recupera el respaldo
+      this.migrar();
+      if (recuperado) try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch {}
       this.data.settings ??= {};
       this.data.settings = { theme: 'light', font: 'normal', accent: 'verde', contrast: false, legible: false, motion: false, spacing: false, sound: false, vibrate: true, ...this.data.settings };
       this.data.subjects ??= {};
@@ -24,7 +32,18 @@
       this.data.diario ??= {};     // reto diario: 'YYYY-MM-DD|asig' -> resultado
       this.data.device ??= (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
     },
-    save() { try { localStorage.setItem(KEY, JSON.stringify(this.data)); } catch {} },
+    migrar() {
+      const v = this.data._v || 0;
+      // Aquí irán los cambios de formato de versiones futuras: if (v < 2) { ... }
+      this.data._v = Math.max(v, DATA_V);
+    },
+    save() {
+      try {
+        const nuevo = JSON.stringify(this.data);
+        localStorage.setItem(KEY, nuevo);
+        localStorage.setItem(KEY_RESPALDO, nuevo); // copia espejo por si la principal se estropea
+      } catch {}
+    },
     subj(id) { return this.data.subjects[id]; }
   };
 
@@ -448,6 +467,7 @@
 
   function render() {
     const v = state.view;
+    if (actualizacionPendiente && !['test', 'flash'].includes(v)) setTimeout(aplicarActualizacion, 400);
     $('#btn-back').classList.toggle('hidden', ['home', 'estudiar', 'logros', 'settings', 'soon', 'ranking', 'diariofin'].includes(v));
     const cfg = state.subject && ASIGNATURAS[state.subject];
     $('#header-title').textContent = (v === 'home' || !cfg) ? 'EnferTest' : cfg.nombre;
@@ -1280,7 +1300,7 @@
     };
     $('#btn-reset').onclick = async () => {
       if (!(await ask('¿Seguro? Se borrarán todos tus intentos y estadísticas.', 'Borrar'))) return;
-      try { localStorage.removeItem(KEY); } catch {} Store.load(); applySettings(); go('home', {}, false);
+      try { localStorage.removeItem(KEY); localStorage.removeItem(KEY_RESPALDO); } catch {} Store.load(); applySettings(); go('home', {}, false);
     };
   }
 
@@ -1374,6 +1394,30 @@
     d.querySelector('[data-close]').focus();
   }
 
+  // ---------- ACTUALIZACIÓN AUTOMÁTICA ----------
+  // Compara la versión de sw.js en el servidor con la que se cargó. Si hay una nueva, recarga
+  // en cuanto no estés en mitad de un test, unas tarjetas o un reto.
+  let swReg = null, versionCargada = null, actualizacionPendiente = false;
+  const vistaSegura = () => !['test', 'flash'].includes(state.view) && !document.querySelector('.modal');
+  async function buscarActualizacion(inicial = false) {
+    if (!navigator.onLine || location.protocol === 'file:') return;
+    try {
+      const txt = await (await fetch('sw.js?v=' + Date.now(), { cache: 'no-store' })).text();
+      const v = (txt.match(/VERSION = '([^']+)'/) || [])[1];
+      if (!v) return;
+      if (inicial || !versionCargada) { versionCargada = v; return; }
+      if (v !== versionCargada) { actualizacionPendiente = true; aplicarActualizacion(); }
+    } catch {}
+  }
+  async function aplicarActualizacion() {
+    if (!actualizacionPendiente || !vistaSegura()) return;
+    actualizacionPendiente = false;
+    Store.save();
+    toast('✨ <b>Nueva versión</b><small>Tu progreso se mantiene. Actualizando…</small>');
+    try { if (swReg) await swReg.update(); } catch {}
+    setTimeout(() => location.reload(), 900);
+  }
+
   // ---------- INICIO APP ----------
   document.addEventListener('DOMContentLoaded', () => {
     Store.load();
@@ -1391,6 +1435,10 @@
       go(v, { subject: null }, false);
     });
     render();
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
+    buscarActualizacion(true);
+    // Al volver a la app (iPad/iPhone la dejan abierta en segundo plano) y cada 20 min
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') buscarActualizacion(); });
+    setInterval(buscarActualizacion, 20 * 60 * 1000);
   });
 })();
