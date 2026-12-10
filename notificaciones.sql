@@ -12,6 +12,8 @@ create table if not exists public.suscripciones (
 );
 alter table public.suscripciones enable row level security;
 revoke all on public.suscripciones from anon, authenticated;
+-- La función de envío usa el rol service_role (en proyectos nuevos no tiene permisos por defecto)
+grant select, insert, update, delete on public.suscripciones to service_role;
 
 create or replace function public.suscribir_push(p_endpoint text, p_p256dh text, p_auth text, p_hora int)
 returns void language sql security definer set search_path = public as $$
