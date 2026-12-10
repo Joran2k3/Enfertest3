@@ -1170,10 +1170,70 @@
       <div class="card review"><p class="rq">${i + 1}. ${esc(q.q)}</p><p class="ok">✓ ${LETRAS[q.c]}) ${esc(q.o[q.c])}</p>${q.e ? `<p class="exp">${esc(q.e)}</p>` : ''}</div>`).join('')}</div>`;
   }
 
+  // ---------- TUTORIAL ----------
+  const TUTORIAL = [
+    { ico: '👋', t: '¡Te damos la bienvenida a EnferTest 3º!', p: `Más de ${'${n}'} preguntas de las 5 asignaturas de 3º, sacadas de exámenes y del temario. Te enseño la app en un minuto.` },
+    { ico: '📝', t: 'Tests de cada asignatura', p: 'Entra en una asignatura y elige modo:', l: ['<b>Simulacro</b>: como el examen real, con su nº de preguntas, tiempo y 3 mal restan 1 bien. La corrección, al entregar.', '<b>Repaso rápido</b>: 20 preguntas con la corrección al momento.', '<b>Mis fallos</b> y <b>Sin ver</b>: para atacar lo que te falta.', '<b>Test por tema</b>: siguiendo el temario.'] },
+    { ico: '🃏', t: 'Flashcards', p: 'En la pestaña <b>Estudiar</b> tienes tarjetas de cada asignatura. Lee la pregunta, piensa la respuesta y toca la tarjeta para darle la vuelta. Luego marca <b>✓ Lo sabía</b> o <b>✗ No lo sabía</b>. Puedes hacer 20 al azar o las de un tema.' },
+    { ico: '🧠', t: 'Modo Anki', p: 'Las mismas tarjetas, pero con repaso espaciado: tras ver la respuesta eliges <b>Otra vez</b>, <b>Difícil</b>, <b>Bien</b> o <b>Fácil</b>, y la app te la vuelve a enseñar justo antes de que se te olvide (en minutos, días o semanas).', l: ['Cada día entran hasta 20 tarjetas nuevas por asignatura.', 'Entra a diario a quitar las pendientes: 10 minutos bastan.'] },
+    { ico: '🥇', t: 'Reto diario y ranking', p: 'Cada día hay un reto de 20 preguntas por asignatura, <b>iguales para toda la clase</b>. Un solo intento y 20 minutos. Puntúan los aciertos y la rapidez. Mira el top 10 del día, la semana y el mes en la pestaña <b>Diario</b>.' },
+    { ico: '🏆', t: 'Logros y pegatinas', p: 'Aprobar temas y simulacros, aprender tarjetas o mantener la racha te da logros de bronce, plata y oro, y especiales de cada asignatura. Cada uno es una <b>pegatina</b> que se pega en la asignatura y en tu álbum.' },
+    { ico: '🩺', t: 'Tu asistente', p: 'En Inicio, el asistente se fija en lo que haces: qué asignatura tienes abandonada, tu tema más flojo, si subes o bajas… y te propone qué hacer con un botón. Toca <b>📊 Ver mi seguimiento</b> para ver tus estadísticas.' },
+    { ico: 'Aa', t: 'Hazla a tu gusto', p: 'Con el botón <b>Aa</b> de arriba a la derecha cambias tema claro u oscuro, color, tamaño de letra, letra fácil de leer, alto contraste, sonido y vibración.' },
+    { ico: '📱', t: 'Tu progreso es tuyo', p: 'Todo se guarda solo en tu móvil, sin cuentas. Para no perderlo:', l: ['Añade la app a la pantalla de inicio (en iPhone: Compartir → Añadir a pantalla de inicio).', 'Haz de vez en cuando una <b>copia de seguridad</b> en Ajustes.'] },
+    { ico: '🚀', t: '¡A por todas!', p: 'Puedes volver a ver esta guía cuando quieras desde <b>Ajustes</b>. Mucho ánimo con los exámenes. 💚' }
+  ];
+  function abrirTutorial() {
+    document.querySelector('.modal.tuto')?.remove();
+    let i = 0;
+    const d = document.createElement('div');
+    d.className = 'modal tuto'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Tutorial');
+    const cerrar = () => { d.remove(); Store.data.tutorialVisto = true; Store.save(); };
+    const pintar = () => {
+      const s = TUTORIAL[i], last = i === TUTORIAL.length - 1;
+      d.innerHTML = `<div class="modal-content tuto-card">
+        <button class="tuto-skip" data-x>${last ? '' : 'Saltar'}</button>
+        <div class="tuto-ico ${s.ico === 'Aa' ? 'aa' : ''}">${s.ico}</div>
+        <h2>${s.t}</h2>
+        <p>${s.p.replace('${n}', Math.floor(BANCO.length / 100) * 100)}</p>
+        ${s.l ? `<ul>${s.l.map(x => `<li>${x}</li>`).join('')}</ul>` : ''}
+        <div class="tuto-dots">${TUTORIAL.map((_, k) => `<span class="${k === i ? 'on' : ''}"></span>`).join('')}</div>
+        <div class="row">
+          <button class="btn outline" data-prev ${i === 0 ? 'disabled' : ''}>← Atrás</button>
+          <button class="btn primary" data-next>${last ? '¡Empezar!' : 'Siguiente →'}</button>
+        </div>
+      </div>`;
+      d.querySelector('[data-next]').focus();
+    };
+    d.addEventListener('click', e => {
+      if (e.target.closest('[data-x]')) return cerrar();
+      if (e.target.closest('[data-next]')) { if (i === TUTORIAL.length - 1) return cerrar(); i++; pintar(); }
+      if (e.target.closest('[data-prev]') && i > 0) { i--; pintar(); }
+    });
+    let x0 = null;
+    d.addEventListener('touchstart', e => { x0 = e.touches[0].clientX; }, { passive: true });
+    d.addEventListener('touchend', e => {
+      if (x0 === null) return; const dx = e.changedTouches[0].clientX - x0; x0 = null;
+      if (dx < -50 && i < TUTORIAL.length - 1) { i++; pintar(); } else if (dx > 50 && i > 0) { i--; pintar(); }
+    });
+    d.addEventListener('keydown', e => {
+      if (e.key === 'ArrowRight' && i < TUTORIAL.length - 1) { i++; pintar(); }
+      else if (e.key === 'ArrowLeft' && i > 0) { i--; pintar(); }
+      else if (e.key === 'Escape') cerrar();
+    });
+    pintar();
+    document.body.appendChild(d);
+  }
+
   // ---------- AJUSTES ----------
   function renderSettings() {
     const s = Store.data.settings;
     app().innerHTML = `
+      <div class="card">
+        <h3>Ayuda</h3>
+        <p class="muted">Cómo funciona la app y sus modos: tests, flashcards, Anki, reto diario, logros…</p>
+        <button class="btn outline full mt" id="btn-tuto">📖 Ver el tutorial</button>
+      </div>
       <div class="card">
         <h3>Apariencia y accesibilidad</h3>
         <p class="muted">Tema, color, tamaño y tipo de letra, contraste, animaciones, sonido y vibración. También desde el botón Aa de arriba a la derecha.</p>
@@ -1190,6 +1250,7 @@
       </div>
       <p class="muted center">EnferTest 3º · ${BANCO.length} preguntas</p>`;
     $('#btn-a11y').onclick = openPanel;
+    $('#btn-tuto').onclick = abrirTutorial;
     $('#btn-export').onclick = async () => {
       Store.save();
       const fecha = new Date().toISOString().slice(0, 10);
@@ -1318,6 +1379,8 @@
     Store.load();
     applySettings();
     comprobarLogros(true);
+    // Primera vez: tutorial
+    if (!Store.data.tutorialVisto) setTimeout(abrirTutorial, 300);
     $('#btn-back').onclick = back;
     $('#btn-a11y-top').onclick = openPanel;
     document.querySelectorAll('.nav-btn').forEach(b => b.onclick = async () => {
