@@ -453,3 +453,36 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .dom-row b { text-align: right; }
 .dom-bar { position: relative; height: 10px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
 .dom-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; }
+
+/* ---------- Cuenta atrás, favoritas, personalizado, retos, reportes ---------- */
+.countdown { border-left: 5px solid var(--c); margin-bottom: 1rem; }
+.cd-main { display: flex; gap: .9rem; align-items: center; }
+.cd-main > div { display: flex; flex-direction: column; }
+.cd-main small { font-size: .82em; }
+.cd-num { min-width: 64px; height: 64px; border-radius: 16px; background: color-mix(in srgb, var(--c) 15%, var(--surface)); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+.cd-num b { font-size: 1.6em; line-height: 1; color: var(--c); }
+.cd-num small { color: var(--muted); }
+.cd-ritmo { color: var(--text); margin-top: .15rem; }
+.cd-rest { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .7rem; }
+.cd-rest span { font-size: .78em; font-weight: 600; padding: .2rem .55rem; border-radius: 99px; background: color-mix(in srgb, var(--c) 12%, var(--surface)); }
+.exam-badge { margin: -.4rem 0 .9rem; padding: .5rem .8rem; border-radius: 12px; font-size: .86em; font-weight: 600; background: color-mix(in srgb, var(--c) 12%, var(--surface)); }
+.q-top { display: flex; justify-content: space-between; align-items: flex-start; gap: .5rem; }
+.q-star { font-size: 1.45em; line-height: 1; color: var(--muted); padding: 0 .1rem; flex-shrink: 0; }
+.q-star.on { color: #f5b301; }
+.rep-btn { display: inline-block; margin-top: .5rem; color: var(--muted); font-weight: 600; }
+.custom h4 { margin: 1rem 0 .4rem; font-size: .8em; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.tema-checks { display: grid; gap: .3rem; max-height: 34vh; overflow: auto; padding-right: .2rem; }
+.tema-check { display: flex; gap: .6rem; align-items: flex-start; padding: .5rem .6rem; border-radius: 10px; background: var(--surface-2); font-size: .9em; cursor: pointer; }
+.tema-check input { margin-top: .2rem; width: 18px; height: 18px; accent-color: var(--primary); flex-shrink: 0; }
+.tema-check small { color: var(--muted); }
+.motivos { display: grid; gap: .3rem; margin: .6rem 0; }
+.modal textarea { width: 100%; padding: .6rem .8rem; border-radius: 12px; border: 1.5px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; resize: vertical; }
+.reto-vs { display: flex; align-items: center; justify-content: center; gap: 1.2rem; margin: .6rem 0; }
+.reto-vs div { display: flex; flex-direction: column; align-items: center; }
+.reto-vs b { font-size: 1.6em; }
+.reto-vs span { font-size: 2em; }
+.review-head { display: flex; justify-content: space-between; align-items: center; gap: .5rem; flex-wrap: wrap; margin-top: 1rem; }
+.review-head .section-title { margin: 0; }
+.seg.sm button { padding: .35rem .6rem; font-size: .82em; }
+.review.bien { border-left: 4px solid var(--ok); }
+.setting input[type=time] { padding: .35rem .5rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; }

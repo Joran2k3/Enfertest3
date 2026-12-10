@@ -52,5 +52,14 @@ window.Ranking = (() => {
     return res.json();
   }
 
-  return { online, puntos, enviar, leer };
+  // Reportes de preguntas dudosas (tabla "reportes" en Supabase; solo se pueden enviar, no leer)
+  async function reportar(r) {
+    if (!online) return false;
+    try {
+      const res = await fetch(`${cfg.url}/rest/v1/reportes`, { method: 'POST', headers: { ...headers(), Prefer: 'return=minimal' }, body: JSON.stringify(r) });
+      return res.ok || res.status === 409; // 409 = ya lo habías reportado
+    } catch { return false; }
+  }
+
+  return { online, puntos, enviar, leer, reportar };
 })();

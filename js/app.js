@@ -282,7 +282,7 @@
     const h = new Date().getHours(), hs = Store.data.horas ??= Array(24).fill(0);
     hs[h]++;
   }
-  const MODOS_TXT = { simulacro: 'simulacros', repaso: 'repasos rápidos', fallos: 'repaso de fallos', nuevas: 'preguntas sin ver', tema: 'tests por tema', anki: 'Anki', flash: 'flashcards', diario: 'retos diarios' };
+  const MODOS_TXT = { personalizado: 'tests personalizados', favoritas: 'favoritas', reto: 'retos de amigos', simulacro: 'simulacros', repaso: 'repasos rápidos', fallos: 'repaso de fallos', nuevas: 'preguntas sin ver', tema: 'tests por tema', anki: 'Anki', flash: 'flashcards', diario: 'retos diarios' };
   // Actividad por día: lo registrado y, para días anteriores al registro, lo que se deduce de los tests
   function actividadCompleta() {
     const act = Store.data.act || {}, out = {};
@@ -341,6 +341,13 @@
     const sinReto = ids.filter(id => !miDiario(id));
     if (Object.keys(Store.data.days).length && sinReto.length && sinReto.length < ids.length + 1 && Math.random() < 0.5)
       msgs.push({ p: 2, txt: `El reto diario de ${nom(sinReto[0])} sigue abierto. 20 preguntas contra el resto de la clase. 🥇`, btn: 'Ir al reto', act: () => go('ranking', { rk: { asig: sinReto[0], tipo: 'dia', off: 0 }, subject: null }, false) });
+    // 1b. Examen cercano: ritmo de estudio
+    const ex = examenes()[0];
+    if (ex && ex.dias <= 30 && ex.dias >= 0) {
+      const rr = ritmo(ex.id, ex.dias);
+      if (ex.dias <= 1) msgs.push({ p: 9, txt: `📅 ¡${nom(ex.id)} es ${txtDias(ex.dias)}! Repasa tus fallos y favoritas y descansa bien. ¡Mucha suerte! 🍀`, btn: 'Mis fallos', act: irA(ex.id, 'fallos') });
+      else if (rr.falta) msgs.push({ p: 7, txt: `📅 ${nom(ex.id)} ${txtDias(ex.dias)}. Para dominarla te tocan unas <b>${rr.porDia} preguntas al día</b>.`, btn: rr.porDia > 40 ? 'Simulacro' : 'Repaso', act: irA(ex.id, rr.porDia > 40 ? 'simulacro' : 'repaso') });
+    }
     // 2. Anki pendiente
     const pend = ids.map(id => ({ id, n: ankiEstado(id).pend.length })).filter(x => x.n).sort((a, b) => b.n - a.n);
     if (pend.length) msgs.push({ p: 4, txt: `Tienes <b>${pend[0].n} tarjetas</b> pendientes de ${nom(pend[0].id)}. Con 10 minutos las quitas.`, btn: 'Repasar', act: () => startAnki(pend[0].id) });
@@ -581,6 +588,7 @@
         <p>Elige una asignatura para hacer simulacros, repasar o atacar tus fallos.</p></div>
         ${r.actual ? `<span class="streak-pill" title="Días seguidos estudiando">🔥 ${r.actual}</span>` : ''}
       </section>
+      ${cuentaAtrasHTML()}
       ${asistenteHTML()}
       <div class="subject-list">${cards}</div>`;
     bindAsistente();
@@ -648,6 +656,8 @@
           <div><b>${best !== null ? fmtNota(best) : '–'}</b><small>mejor nota</small></div>
         </div>
       </section>
+      ${(() => { const ex = examenes().find(x => x.id === id); if (!ex) return ''; const r = ritmo(id, ex.dias);
+        return `<p class="exam-badge" style="--c:${cfg.color}">📅 Examen ${txtDias(ex.dias)} · ${fmtFechaEx(ex.ts)}${ex.dias > 0 && r.falta ? ` · ritmo: ~${r.porDia} preguntas/día` : ''}</p>`; })()}
 
       <div class="mode-list">
         <button class="mode-card primary" data-mode="simulacro">
@@ -672,10 +682,14 @@
           <span class="mode-icon">✨</span>
           <span><strong>Preguntas sin ver</strong><small>${noVistas ? `${noVistas} preguntas que todavía no has hecho` : '¡Ya las has visto todas!'}</small></span>
         </button>
-        ${temas.length ? `
-        <button class="mode-card" data-mode="tema">
-          <span class="mode-icon">📚</span>
-          <span><strong>Test por tema</strong><small>${temas.length} temas del temario</small></span>
+        <button class="mode-card" data-mode="custom">
+          <span class="mode-icon">🎛️</span>
+          <span><strong>Test por temas o personalizado</strong><small>Tú eliges temas, nº de preguntas y tiempo</small></span>
+        </button>
+        ${favsDe(id).length ? `
+        <button class="mode-card" data-mode="favoritas">
+          <span class="mode-icon">⭐</span>
+          <span><strong>Mis favoritas</strong><small>${favsDe(id).length} preguntas marcadas con la estrella</small></span>
         </button>` : ''}
         <button class="mode-card" data-mode="deck">
           <span class="mode-icon">🃏</span>
@@ -698,6 +712,7 @@
       if (m === 'deck') return go('deck');
       if (m === 'diario') return go('ranking', { rk: { asig: id, tipo: 'dia', off: 0 }, subject: null }, false);
       if (m === 'tema') return showTemaPicker(id, temas);
+      if (m === 'custom') return showCustom(id);
       startTest(id, m);
     });
   }
@@ -721,6 +736,211 @@
     $('#modal-root').querySelectorAll('[data-t]').forEach(b => b.onclick = () => startTest(id, 'tema', b.dataset.t));
   }
 
+  // ---------- CUENTA ATRÁS DE EXÁMENES ----------
+  // Fechas de los exámenes (hora de España). Tras el último, todo esto se oculta solo.
+  const EXAMENES = {
+    obstetricia: '2027-01-08T10:00:00+01:00',
+    gestion: '2027-01-13T10:00:00+01:00',
+    etica: '2027-01-15T10:00:00+01:00',
+    psiquiatria: '2027-01-20T16:00:00+01:00',
+    clinica_iii: '2027-01-22T16:00:00+01:00'
+  };
+  const FIN_EXAMENES = Math.max(...Object.values(EXAMENES).map(f => Date.parse(f))) + 3 * 3600e3;
+  const diasHasta = ts => { const a = new Date(), b = new Date(ts); a.setHours(0, 0, 0, 0); b.setHours(0, 0, 0, 0); return Math.round((b - a) / 864e5); };
+  function examenes() {
+    if (Date.now() > FIN_EXAMENES) return [];
+    return Object.entries(EXAMENES).map(([id, f]) => ({ id, ts: Date.parse(f), dias: diasHasta(Date.parse(f)) }))
+      .filter(x => x.ts + 3 * 3600e3 > Date.now()).sort((a, b) => a.ts - b.ts);
+  }
+  const fmtFechaEx = ts => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', day: 'numeric', month: 'numeric', hour: 'numeric', minute: '2-digit', hour12: false }).formatToParts(new Date(ts)).map(x => [x.type, x.value]));
+    return `${p.day} ${MESES[+p.month - 1].slice(0, 3)} · ${+p.hour}:${p.minute}`;
+  };
+  const txtDias = n => n <= 0 ? '¡hoy!' : n === 1 ? 'mañana' : `en ${n} días`;
+  function ritmo(id, dias) {
+    const d = dominio(id), falta = d.total - d.dominadas;
+    return { falta, porDia: Math.ceil(falta / Math.max(1, dias)) };
+  }
+  function cuentaAtrasHTML() {
+    const ex = examenes();
+    if (!ex.length) return '';
+    const p = ex[0], c = ASIGNATURAS[p.id], r = ritmo(p.id, p.dias);
+    return `<section class="card countdown" style="--c:${c.color}">
+      <div class="cd-main"><span class="cd-num"><b>${Math.max(0, p.dias)}</b><small>${p.dias === 1 ? 'día' : 'días'}</small></span>
+        <div><small class="muted">Próximo examen</small><strong>${c.icono} ${c.nombre}</strong><small>${fmtFechaEx(p.ts)} · ${txtDias(p.dias)}</small>
+        ${p.dias > 0 && r.falta ? `<small class="cd-ritmo">Ritmo: unas <b>${r.porDia} preguntas al día</b> para dominarla</small>` : ''}</div></div>
+      ${ex.length > 1 ? `<div class="cd-rest">${ex.slice(1).map(x => `<span style="--c:${ASIGNATURAS[x.id].color}">${ASIGNATURAS[x.id].icono} ${x.dias} d</span>`).join('')}</div>` : ''}
+    </section>`;
+  }
+
+  // ---------- FAVORITAS ----------
+  const esFav = id => !!(Store.data.favs && Store.data.favs[id]);
+  function toggleFav(id) {
+    const f = Store.data.favs ??= {};
+    if (f[id]) delete f[id]; else f[id] = Date.now();
+    Store.save();
+    return !!f[id];
+  }
+  const favsDe = asig => preguntasDe(asig).filter(q => esFav(q.id));
+  const starHTML = id => `<button class="q-star ${esFav(id) ? 'on' : ''}" data-star="${id}" aria-label="${esFav(id) ? 'Quitar de favoritas' : 'Añadir a favoritas'}" title="Favorita">${esFav(id) ? '★' : '☆'}</button>`;
+  function bindStars(root = app()) {
+    root.querySelectorAll('[data-star]').forEach(b => b.onclick = e => {
+      e.stopPropagation();
+      const on = toggleFav(b.dataset.star);
+      b.classList.toggle('on', on); b.textContent = on ? '★' : '☆';
+      b.setAttribute('aria-label', on ? 'Quitar de favoritas' : 'Añadir a favoritas');
+      toast(on ? '⭐ <b>Añadida a favoritas</b>' : 'Quitada de favoritas');
+    });
+  }
+
+  // ---------- TEST PERSONALIZADO ----------
+  function showCustom(id) {
+    const cfg = ASIGNATURAS[id], qs = preguntasDe(id), temas = temasDe(id);
+    const prev = Store.data.custom?.[id] || {};
+    const sel = new Set(prev.temas || []);
+    $('#modal-root').innerHTML = `
+      <div class="modal"><div class="modal-content custom">
+        <h3>🎛️ Test personalizado</h3>
+        <p class="muted small">Elige los temas (o ninguno para todos), cuántas preguntas y cuánto tiempo.</p>
+        <h4>Temas</h4>
+        <div class="tema-checks">${temas.map((n, i) => { const t = String(i + 1), k = qs.filter(q => q.t === t).length;
+          return k ? `<label class="tema-check"><input type="checkbox" value="${t}" ${sel.has(t) ? 'checked' : ''}><span><b>${t}</b> ${esc(n)} <small>(${k})</small></span></label>` : ''; }).join('')}</div>
+        <label class="setting"><span>Solo mis favoritas ⭐ <small>(${favsDe(id).length})</small></span><input type="checkbox" id="cu-fav" ${prev.fav ? 'checked' : ''} ${favsDe(id).length ? '' : 'disabled'}></label>
+        <label class="setting"><span>Solo las que he fallado</span><input type="checkbox" id="cu-fall" ${prev.fall ? 'checked' : ''}></label>
+        <h4>Número de preguntas</h4>
+        <div class="seg" id="cu-n">${[10, 20, 40, cfg.preguntas, 0].filter((v, i, a) => a.indexOf(v) === i).map(v => `<button data-v="${v}" class="${(prev.n ?? 20) === v ? 'active' : ''}">${v || 'Todas'}</button>`).join('')}</div>
+        <h4>Tiempo</h4>
+        <div class="seg" id="cu-t">${[0, 15, 30, 60, 90].map(v => `<button data-v="${v}" class="${(prev.t ?? 0) === v ? 'active' : ''}">${v ? v + "'" : 'Libre'}</button>`).join('')}</div>
+        <h4>Corrección</h4>
+        <div class="seg" id="cu-c"><button data-v="1" class="${prev.fb !== false ? 'active' : ''}">Al momento</button><button data-v="0" class="${prev.fb === false ? 'active' : ''}">Al final</button></div>
+        <p class="muted small center mt" id="cu-info"></p>
+        <div class="row mt"><button class="btn outline" id="cu-cancel">Cancelar</button><button class="btn primary" id="cu-go">Empezar</button></div>
+      </div></div>`;
+    const root = $('#modal-root');
+    const opts = () => ({
+      temas: [...root.querySelectorAll('.tema-check input:checked')].map(i => i.value),
+      fav: $('#cu-fav').checked, fall: $('#cu-fall').checked,
+      n: +root.querySelector('#cu-n .active').dataset.v, t: +root.querySelector('#cu-t .active').dataset.v,
+      fb: root.querySelector('#cu-c .active').dataset.v === '1'
+    });
+    const pool = o => {
+      const st = Store.subj(id).q;
+      return qs.filter(q => (!o.temas.length || o.temas.includes(q.t)) && (!o.fav || esFav(q.id)) && (!o.fall || (st[q.id] && st[q.id].last === 0)));
+    };
+    const info = () => { const o = opts(), p = pool(o).length, n = o.n ? Math.min(o.n, p) : p;
+      $('#cu-info').textContent = p ? `${n} preguntas${o.t ? ` · ${o.t} minutos` : ''}${o.fb ? '' : ' · corrección al final'}` : 'No hay preguntas con esos filtros';
+      $('#cu-go').disabled = !p; };
+    root.querySelectorAll('.seg button').forEach(b => b.onclick = () => { b.parentElement.querySelectorAll('button').forEach(x => x.classList.remove('active')); b.classList.add('active'); info(); });
+    root.querySelectorAll('input').forEach(i => i.onchange = info);
+    $('#cu-cancel').onclick = () => root.innerHTML = '';
+    $('#cu-go').onclick = () => {
+      const o = opts(); (Store.data.custom ??= {})[id] = o; Store.save();
+      const p = shuffle(pool(o)), questions = o.n ? p.slice(0, o.n) : p;
+      root.innerHTML = '';
+      const unTema = o.temas.length === 1 && !o.fav && !o.fall && !o.n ? o.temas[0] : null; // equivale a "test por tema" (cuenta para logros)
+      iniciarTest(id, unTema ? 'tema' : 'personalizado', questions, { feedback: o.fb, limite: o.t * 60, tema: unTema });
+    };
+    info();
+  }
+
+  // Arranque común de un test con preguntas ya elegidas
+  function iniciarTest(id, mode, questions, { feedback = true, limite = 0, tema = null, reto = null } = {}) {
+    if (!questions.length) return;
+    state.subject = id;
+    state.test = { subject: id, mode, tema, feedback, limite, reto, questions, answers: Array(questions.length).fill(null), checked: Array(questions.length).fill(false), idx: 0, seconds: 0 };
+    stopTimer();
+    state.timer = setInterval(() => {
+      const t = state.test; t.seconds++;
+      const el = $('#timer'); if (el) el.textContent = fmtTime(t.limite ? Math.max(0, t.limite - t.seconds) : t.seconds);
+      if (t.limite && t.seconds >= t.limite) { document.querySelectorAll('.modal').forEach(m => m.remove()); toast('⏰ <b>Se acabó el tiempo</b>'); finishTest(); }
+    }, 1000);
+    go('test');
+  }
+
+  // ---------- RETAR A UN AMIGO ----------
+  // El enlace lleva la asignatura, las preguntas (por número) y la nota de quien reta. Nada pasa por el servidor.
+  const numId = id => parseInt(id.split('-').pop(), 10);
+  function enlaceReto(t, r) {
+    const nums = t.questions.map(q => numId(q.id).toString(36)).join('.');
+    const nombre = (Store.data.nombre || '').slice(0, 20);
+    const datos = [t.subject, nums, Math.round(r.score * 100), r.time, encodeURIComponent(nombre), t.feedback ? 1 : 0].join('~');
+    return `${location.origin}${location.pathname}#reto=${datos}`;
+  }
+  async function retar(t, r) {
+    const url = enlaceReto(t, r), cfg = ASIGNATURAS[t.subject];
+    const texto = `🤝 Te reto en EnferTest: ${t.questions.length} preguntas de ${cfg.nombre}. Yo he sacado un ${fmtNota(r.score)}. ¿Me superas?`;
+    if (navigator.share) { try { await navigator.share({ title: 'Reto EnferTest', text: texto, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+    window.open(`https://wa.me/?text=${encodeURIComponent(texto + ' ' + url)}`, '_blank');
+  }
+  async function comprobarReto() {
+    const m = location.hash.match(/^#reto=(.+)$/);
+    if (!m) return;
+    history.replaceState ? window.history.replaceState(null, '', location.pathname) : (location.hash = '');
+    const [asig, nums, nota, tiempo, nombre, fb] = m[1].split('~');
+    const cfg = ASIGNATURAS[asig];
+    if (!cfg) return;
+    const mapa = new Map(BANCO.map(q => [numId(q.id), q]));
+    const questions = nums.split('.').map(n => mapa.get(parseInt(n, 36))).filter(q => q && q.a === asig);
+    if (!questions.length) return;
+    const quien = decodeURIComponent(nombre || '') || 'Alguien';
+    const reto = { quien, nota: +nota / 100, tiempo: +tiempo };
+    if (!(await ask(`🤝 ${quien} te reta: ${questions.length} preguntas de ${cfg.nombre}. Sacó un ${fmtNota(reto.nota)}. ¿Aceptas el reto?`, '¡Acepto!', 'Ahora no'))) return;
+    iniciarTest(asig, 'reto', questions, { feedback: fb === '1', reto });
+  }
+
+  // ---------- REPORTAR PREGUNTA ----------
+  const MOTIVOS = { respuesta: 'La respuesta correcta está mal', confusa: 'La pregunta es confusa', errata: 'Tiene una errata', repetida: 'Está repetida', otro: 'Otro motivo' };
+  function reportar(qid) {
+    const d = document.createElement('div');
+    d.className = 'modal';
+    d.innerHTML = `<div class="modal-content">
+      <h3>🚩 Reportar pregunta</h3>
+      <p class="muted small">Avisa si ves algo raro y se revisará. Gracias por ayudar a mejorar la app.</p>
+      <div class="motivos">${Object.entries(MOTIVOS).map(([k, v], i) => `<label class="tema-check"><input type="radio" name="motivo" value="${k}" ${i === 0 ? 'checked' : ''}><span>${v}</span></label>`).join('')}</div>
+      <textarea id="rep-txt" maxlength="500" rows="3" placeholder="Opcional: cuéntalo (p. ej. «según el temario la correcta es la C»)"></textarea>
+      <div class="row mt"><button class="btn outline" data-c>Cancelar</button><button class="btn primary" data-s>Enviar</button></div>
+    </div>`;
+    d.addEventListener('click', async e => {
+      if (e.target === d || e.target.closest('[data-c]')) return d.remove();
+      if (!e.target.closest('[data-s]')) return;
+      const rep = { pregunta: qid, motivo: d.querySelector('input[name=motivo]:checked').value, comentario: d.querySelector('#rep-txt').value.trim().slice(0, 500), nombre: (Store.data.nombre || '').slice(0, 20) || null, device: Store.data.device };
+      d.remove();
+      const ok = await Ranking.reportar(rep);
+      if (!ok) { (Store.data.reportesPend ??= []).push(rep); Store.save(); }
+      (Store.data.reportados ??= {})[qid] = 1; Store.save();
+      toast(ok ? '🚩 <b>Reporte enviado</b><small>¡Gracias!</small>' : '🚩 <b>Reporte guardado</b><small>Se enviará cuando haya conexión</small>');
+    });
+    document.body.appendChild(d);
+  }
+  async function enviarReportesPendientes() {
+    const p = Store.data.reportesPend;
+    if (!p || !p.length || !navigator.onLine) return;
+    const quedan = [];
+    for (const r of p) if (!(await Ranking.reportar(r))) quedan.push(r);
+    Store.data.reportesPend = quedan; Store.save();
+  }
+  function bindReport(root = app()) {
+    root.querySelectorAll('[data-rep]').forEach(b => b.onclick = e => { e.stopPropagation(); reportar(b.dataset.rep); });
+  }
+
+  // ---------- RECORDATORIO DIARIO (evento en el calendario del móvil) ----------
+  function descargarRecordatorio(hora) {
+    const [h, m] = hora.split(':').map(Number), hoyD = new Date();
+    const p = n => String(n).padStart(2, '0');
+    const inicio = `${hoyD.getFullYear()}${p(hoyD.getMonth() + 1)}${p(hoyD.getDate())}T${p(h)}${p(m)}00`;
+    const fin = `${hoyD.getFullYear()}${p(hoyD.getMonth() + 1)}${p(hoyD.getDate())}T${p(h)}${p(Math.min(59, m + 15))}00`;
+    const url = `${location.origin}${location.pathname}`;
+    const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//EnferTest//ES', 'BEGIN:VEVENT', `UID:enfertest-${Date.now()}@enfertest`,
+      `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`, `DTSTART:${inicio}`, `DTEND:${fin}`, 'RRULE:FREQ=DAILY',
+      'SUMMARY:📚 EnferTest: ¡no pierdas la racha!', `DESCRIPTION:10 minutos de repaso y tarjetas pendientes. ${url}`, `URL:${url}`,
+      'BEGIN:VALARM', 'TRIGGER:PT0M', 'ACTION:DISPLAY', 'DESCRIPTION:EnferTest: toca estudiar', 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    const blob = new Blob([ics], { type: 'text/calendar' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'recordatorio-enfertest.ics';
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    Store.data.recordatorio = hora; Store.save();
+    toast('🔔 <b>Recordatorio creado</b><small>Ábrelo y pulsa "Añadir" en tu calendario</small>');
+  }
+
   // ---------- TEST ----------
   function startTest(id, mode, tema) {
     const cfg = ASIGNATURAS[id], st = Store.subj(id).q;
@@ -731,6 +951,7 @@
     else if (mode === 'fallos') { pool = pool.filter(q => st[q.id] && st[q.id].last === 0); n = pool.length; }
     else if (mode === 'nuevas') { pool = pool.filter(q => !st[q.id]); n = Math.min(pool.length, REPASO_RAPIDO); }
     else if (mode === 'tema') { pool = pool.filter(q => q.t === tema); n = pool.length; }
+    else if (mode === 'favoritas') { pool = pool.filter(q => esFav(q.id)); n = pool.length; }
     const questions = shuffle(pool).slice(0, n);
     if (!questions.length) return;
     state.test = {
@@ -745,7 +966,7 @@
   }
   function stopTimer() { if (state.timer) clearInterval(state.timer); state.timer = null; }
 
-  const MODE_NAMES = { diario: 'Reto diario', simulacro: 'Simulacro', repaso: 'Repaso rápido', fallos: 'Mis fallos', nuevas: 'Sin ver', tema: 'Por tema' };
+  const MODE_NAMES = { diario: 'Reto diario', reto: 'Reto de amigo', personalizado: 'Personalizado', favoritas: 'Favoritas', simulacro: 'Simulacro', repaso: 'Repaso rápido', fallos: 'Mis fallos', nuevas: 'Sin ver', tema: 'Por tema' };
 
   function renderTest() {
     const t = state.test, q = t.questions[t.idx], total = t.questions.length;
@@ -768,6 +989,7 @@
         ${ok ? '' : `<p>La respuesta correcta es la <b>${LETRAS[q.c]}</b>.</p>`}
         ${q.e ? `<p class="exp">${esc(q.e)}</p>` : ''}
         ${q.r ? `<p class="note">⚠️ ${esc(q.r)}</p>` : ''}
+        <button class="link-btn rep-btn" data-rep="${q.id}">🚩 Reportar pregunta</button>
       </div>`;
     }
 
@@ -791,12 +1013,12 @@
         <div class="test-meta">
           <span class="badge">${t.tema ? 'Tema ' + esc(t.tema) : MODE_NAMES[t.mode]}</span>
           <span class="badge">${t.idx + 1}/${total}</span>
-          <span class="badge timer" id="timer">${fmtTime(t.mode === 'diario' ? Math.max(0, DIARIO.limite - t.seconds) : t.seconds)}</span>
+          <span class="badge timer" id="timer">${fmtTime(t.mode === 'diario' ? Math.max(0, DIARIO.limite - t.seconds) : t.limite ? Math.max(0, t.limite - t.seconds) : t.seconds)}</span>
         </div>
         <div class="progress"><span style="width:${((t.feedback ? t.idx + (checked ? 1 : 0) : answered) / total) * 100}%"></span></div>
       </div>
       <div class="card question">
-        <span class="q-source ${q.g ? 'gen' : 'exam'}">${q.g ? '📖 Del temario' : '📝 De examen'}</span>
+        <div class="q-top"><span class="q-source ${q.g ? 'gen' : 'exam'}">${q.g ? '📖 Del temario' : '📝 De examen'}</span>${starHTML(q.id)}</div>
         <h3>${esc(q.q)}</h3>
       </div>
       <div class="options">${opts}</div>
@@ -804,6 +1026,7 @@
       <div class="test-actions">${actions}</div>
       ${!t.feedback ? `<div class="q-grid">${t.questions.map((_, i) => `<button class="q-dot ${t.answers[i] !== null ? 'done' : ''} ${i === t.idx ? 'current' : ''}" data-go="${i}">${i + 1}</button>`).join('')}</div>` : ''}`;
 
+    bindStars(); bindReport();
     app().querySelectorAll('.option').forEach(b => b.onclick = () => {
       const i = +b.dataset.i;
       t.answers[t.idx] = (!t.feedback && t.answers[t.idx] === i) ? null : i;
@@ -828,6 +1051,7 @@
 
   function finishTest() {
     stopTimer();
+    state.verTodas = false;
     if (state.test.mode === 'diario') return finishDaily();
     const t = state.test, cfg = ASIGNATURAS[t.subject], subj = Store.subj(t.subject);
     let correct = 0, wrong = 0, blank = 0;
@@ -860,11 +1084,16 @@
       : r.score >= 7 ? '¡Muy bien! Un par de repasos más y lo bordas.'
       : pass ? 'Aprobado. Repasa tus fallos para subir nota.'
       : 'Toca repasar. Usa "Mis fallos" para centrarte en lo que más cuesta.';
-    const mistakes = t.questions.map((q, i) => ({ q, a: t.answers[i] })).filter(x => x.a !== x.q.c);
+    const todas = t.questions.map((q, i) => ({ q, a: t.answers[i] }));
+    const mistakes = todas.filter(x => x.a !== x.q.c);
+    const verTodas = !!state.verTodas, lista = verTodas ? todas : mistakes;
+    const reto = t.reto ? (() => { const gana = r.score > t.reto.nota + 1e-9, empate = Math.abs(r.score - t.reto.nota) < 1e-9;
+      return `<div class="reto-vs"><div><small>${esc(t.reto.quien)}</small><b>${fmtNota(t.reto.nota)}</b></div><span>${gana ? '🏆' : empate ? '🤝' : '😅'}</span><div><small>Tú</small><b>${fmtNota(r.score)}</b></div></div>
+        <p class="result-msg">${gana ? `¡Has ganado a ${esc(t.reto.quien)}!` : empate ? '¡Empate!' : `${esc(t.reto.quien)} gana esta vez. ¡Pídele la revancha!`}</p>`; })() : '';
 
     app().innerHTML = `
       <div class="card results">
-        <p class="badge">${MODE_NAMES[t.mode]}</p>
+        <p class="badge">${MODE_NAMES[t.mode]}</p>${reto}
         <div class="score ${pass ? 'pass' : 'fail'}"><span>${fmtNota(r.score)}</span><small>/10</small></div>
         ${r.record ? '<p class="record">🏆 ¡Nuevo récord personal!</p>' : ''}
         <p class="result-msg">${msg}</p>
@@ -880,20 +1109,27 @@
           <button class="btn outline" id="btn-again">Repetir</button>
           <button class="btn primary" id="btn-done">Continuar</button>
         </div>
+        <button class="btn ghost full" id="btn-retar">🤝 ${t.reto ? 'Pedir la revancha' : 'Retar a un amigo con estas preguntas'}</button>
       </div>
-      ${mistakes.length ? `
-      <h3 class="section-title">Revisión (${mistakes.length})</h3>
+      <div class="review-head"><h3 class="section-title">Revisión (${lista.length})</h3>
+        <div class="seg sm"><button class="${verTodas ? '' : 'active'}" data-vt="0">Fallos y blancas</button><button class="${verTodas ? 'active' : ''}" data-vt="1">Todas</button></div></div>
       <div class="review-list">
-        ${mistakes.map(({ q, a }) => `
-          <div class="card review">
-            <p class="rq">${esc(q.q)}</p>
-            ${a !== null ? `<p class="ko">✗ ${LETRAS[a]}) ${esc(q.o[a])}</p>` : '<p class="muted">— En blanco</p>'}
-            <p class="ok">✓ ${LETRAS[q.c]}) ${esc(q.o[q.c])}</p>
-            ${q.e ? `<p class="exp">${esc(q.e)}</p>` : ''}
+        ${lista.length ? lista.map(({ q, a }) => `
+          <div class="card review ${a === q.c ? 'bien' : ''}">
+            <div class="q-top"><p class="rq">${esc(q.q)}</p>${starHTML(q.id)}</div>
+            ${a === q.c ? `<p class="ok">✓ ${LETRAS[q.c]}) ${esc(q.o[q.c])}</p>` : `${a !== null ? `<p class="ko">✗ ${LETRAS[a]}) ${esc(q.o[a])}</p>` : '<p class="muted">— En blanco</p>'}
+            <p class="ok">✓ ${LETRAS[q.c]}) ${esc(q.o[q.c])}</p>`}
+            ${q.e ? `<p class="exp">💡 ${esc(q.e)}</p>` : ''}
             ${q.r ? `<p class="note">⚠️ ${esc(q.r)}</p>` : ''}
-          </div>`).join('')}
-      </div>` : ''}`;
-    $('#btn-again').onclick = () => startTest(t.subject, t.mode, t.tema);
+            <button class="link-btn rep-btn" data-rep="${q.id}">🚩 Reportar</button>
+          </div>`).join('') : '<p class="muted center">¡Sin fallos! 🎉</p>'}
+      </div>`;
+    bindStars(); bindReport();
+    app().querySelectorAll('[data-vt]').forEach(b => b.onclick = () => { state.verTodas = b.dataset.vt === '1'; const y = window.scrollY; renderResults(); window.scrollTo(0, y); });
+    $('#btn-retar').onclick = () => retar(t, r);
+    $('#btn-again').onclick = () => (['simulacro', 'repaso', 'fallos', 'nuevas', 'favoritas'].includes(t.mode) || (t.mode === 'tema' && !t.limite))
+      ? startTest(t.subject, t.mode, t.tema)
+      : iniciarTest(t.subject, t.mode, shuffle(t.questions), { feedback: t.feedback, limite: t.limite, tema: t.tema, reto: t.reto });
     $('#btn-done').onclick = () => go('subject', { subject: t.subject }, false);
   }
 
@@ -1025,7 +1261,7 @@
         ${f.anki ? `<span class="badge">${srs ? '🔁 Repaso' : '✨ Nueva'}</span>` : ''}</div>
         <div class="progress"><span style="width:${f.idx / total * 100}%"></span></div></div>
       <div class="flashcard ${f.flipped ? 'flipped' : ''}" id="fc">
-        <div class="fc-face fc-front"><span class="fc-label">Pregunta${c.t ? ' · Tema ' + esc(c.t) : ''}</span><h3>${esc(c.front)}</h3>
+        <div class="fc-face fc-front"><div class="q-top"><span class="fc-label">Pregunta${c.t ? ' · Tema ' + esc(c.t) : ''}</span>${starHTML(c.id)}</div><h3>${esc(c.front)}</h3>
           ${c.opts ? `<ol class="fc-opts">${c.opts.map((o, i) => `<li><b>${LETRAS[i]}</b> ${esc(o)}</li>`).join('')}</ol>` : ''}<span class="fc-hint">Toca para ver la respuesta</span></div>
         <div class="fc-face fc-back"><span class="fc-label">Respuesta</span><p class="fc-q">${esc(c.front)}</p>
           ${c.opts ? `<ol class="fc-opts">${c.opts.map((o, i) => `<li class="${i === c.c ? 'ok-opt' : 'off-opt'}"><b>${LETRAS[i]}</b> ${esc(o)}</li>`).join('')}</ol>` : `<h3>${esc(c.back)}</h3>`}
@@ -1034,6 +1270,7 @@
       <div class="test-actions">${botones}</div>`;
     const flip = () => { if (!f.flipped) { f.flipped = true; renderFlash(); } };
     $('#fc').onclick = flip;
+    bindStars();
     $('#btn-flip')?.addEventListener('click', flip);
     app().querySelectorAll('[data-r]').forEach(b => b.onclick = () => {
       const r = +b.dataset.r, d = hoy();
@@ -1270,7 +1507,7 @@
   // ---------- TUTORIAL ----------
   const TUTORIAL = [
     { ico: '👋', t: '¡Te damos la bienvenida a EnferTest 3º!', p: `Más de ${'${n}'} preguntas de las 5 asignaturas de 3º, sacadas de exámenes y del temario. Te enseño la app en un minuto.` },
-    { ico: '📝', t: 'Tests de cada asignatura', p: 'Entra en una asignatura y elige modo:', l: ['<b>Simulacro</b>: como el examen real, con su nº de preguntas, tiempo y 3 mal restan 1 bien. La corrección, al entregar.', '<b>Repaso rápido</b>: 20 preguntas con la corrección al momento.', '<b>Mis fallos</b> y <b>Sin ver</b>: para atacar lo que te falta.', '<b>Test por tema</b>: siguiendo el temario.'] },
+    { ico: '📝', t: 'Tests de cada asignatura', p: 'Entra en una asignatura y elige modo:', l: ['<b>Simulacro</b>: como el examen real, con su nº de preguntas, tiempo y 3 mal restan 1 bien. La corrección, al entregar.', '<b>Repaso rápido</b>: 20 preguntas con la corrección al momento.', '<b>Mis fallos</b> y <b>Sin ver</b>: para atacar lo que te falta.', '<b>Test por temas o personalizado</b>: eliges temas, nº de preguntas y tiempo.', 'Marca con la <b>☆</b> las preguntas que quieras repasar antes del examen.'] },
     { ico: '🃏', t: 'Flashcards', p: 'En la pestaña <b>Estudiar</b> tienes tarjetas de cada asignatura. Lee la pregunta, piensa la respuesta y toca la tarjeta para darle la vuelta. Luego marca <b>✓ Lo sabía</b> o <b>✗ No lo sabía</b>. Puedes hacer 20 al azar o las de un tema.' },
     { ico: '🧠', t: 'Modo Anki', p: 'Las mismas tarjetas, pero con repaso espaciado: tras ver la respuesta eliges <b>Otra vez</b>, <b>Difícil</b>, <b>Bien</b> o <b>Fácil</b>, y la app te la vuelve a enseñar justo antes de que se te olvide (en minutos, días o semanas).', l: ['Cada día entran hasta 20 tarjetas nuevas por asignatura.', 'Entra a diario a quitar las pendientes: 10 minutos bastan.'] },
     { ico: '🥇', t: 'Reto diario y ranking', p: 'Cada día hay un reto de 20 preguntas por asignatura, <b>iguales para toda la clase</b>. Un solo intento y 20 minutos. Puntúan los aciertos y la rapidez. Mira el top 10 del día, la semana y el mes en la pestaña <b>Diario</b>.' },
@@ -1285,7 +1522,7 @@
     let i = 0;
     const d = document.createElement('div');
     d.className = 'modal tuto'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-label', 'Tutorial');
-    const cerrar = () => { d.remove(); Store.data.tutorialVisto = true; Store.save(); };
+    const cerrar = () => { d.remove(); const primera = !Store.data.tutorialVisto; Store.data.tutorialVisto = true; Store.save(); if (primera) comprobarReto(); };
     const pintar = () => {
       const s = TUTORIAL[i], last = i === TUTORIAL.length - 1;
       d.innerHTML = `<div class="modal-content tuto-card">
@@ -1327,6 +1564,12 @@
     const s = Store.data.settings;
     app().innerHTML = `
       <div class="card">
+        <h3>🔔 Recordatorio diario</h3>
+        <p class="muted">Crea una alarma diaria en el calendario de tu móvil para no perder la racha.</p>
+        <label class="setting"><span>Hora</span><input type="time" id="rec-hora" value="${Store.data.recordatorio || '20:00'}"></label>
+        <button class="btn outline full mt" id="btn-rec">Añadir al calendario</button>
+      </div>
+      <div class="card">
         <h3>Ayuda</h3>
         <p class="muted">Cómo funciona la app y sus modos: tests, flashcards, Anki, reto diario, logros…</p>
         <button class="btn outline full mt" id="btn-tuto">📖 Ver el tutorial</button>
@@ -1348,6 +1591,7 @@
       <p class="muted center">EnferTest 3º · ${BANCO.length} preguntas</p>`;
     $('#btn-a11y').onclick = openPanel;
     $('#btn-tuto').onclick = abrirTutorial;
+    $('#btn-rec').onclick = () => descargarRecordatorio($('#rec-hora').value || '20:00');
     $('#btn-export').onclick = async () => {
       Store.save();
       const fecha = new Date().toISOString().slice(0, 10);
@@ -1502,6 +1746,8 @@
     comprobarLogros(true);
     // Primera vez: tutorial
     if (!Store.data.tutorialVisto) setTimeout(abrirTutorial, 300);
+    else setTimeout(comprobarReto, 300);
+    setTimeout(enviarReportesPendientes, 3000);
     $('#btn-back').onclick = back;
     $('#btn-a11y-top').onclick = openPanel;
     document.querySelectorAll('.nav-btn').forEach(b => b.onclick = async () => {

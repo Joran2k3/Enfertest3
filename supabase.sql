@@ -40,3 +40,21 @@ drop policy if exists "enviar resultado de hoy" on public.resultados;
 create policy "enviar resultado de hoy" on public.resultados for insert to anon
   with check (dia = (now() at time zone 'Europe/Madrid')::date);
 grant insert (dia, asig, nombre, device, aciertos, fallos, tiempo_s) on public.resultados to anon;
+
+-- ============ Reportes de preguntas (añadido después) ============
+create table if not exists public.reportes (
+  id         bigint generated always as identity primary key,
+  pregunta   text not null check (char_length(pregunta) between 3 and 40),
+  motivo     text not null check (motivo in ('respuesta','confusa','errata','repetida','otro')),
+  comentario text check (comentario is null or char_length(comentario) <= 500),
+  nombre     text check (nombre is null or char_length(nombre) <= 20),
+  device     text not null check (char_length(device) between 8 and 64),
+  revisado   boolean not null default false,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists reportes_1_por_dispositivo on public.reportes (pregunta, device);
+alter table public.reportes enable row level security;
+drop policy if exists "enviar reporte" on public.reportes;
+create policy "enviar reporte" on public.reportes for insert to anon with check (true);
+revoke all on public.reportes from anon;
+grant insert (pregunta, motivo, comentario, nombre, device) on public.reportes to anon;
