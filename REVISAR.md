@@ -327,3 +327,8 @@ Estas 45 preguntas son de temas sin desarrollo en el temario, así que se escrib
 - `clinica_iii-0692` Respecto a la retirada de un tratamiento prolongado con corticoides, es CORRECTO que: → **Debe ser progresiva para evitar una insuficiencia suprarrenal aguda**
 - `clinica_iii-0693` La tríada clásica del feocromocitoma es: → **Cefalea, sudoración y palpitaciones**
 - `clinica_iii-0694` El hiperaldosteronismo primario (síndrome de Conn) cursa típicamente con: → **Hipertensión arterial e hipopotasemia**
+
+## Correcciones de transcripción (Obstetricia)
+- obstetricia-0163: la nota del examen decía que la correcta es "embarazo ectópico"; se añadió como opción y se marcó correcta.
+- obstetricia-0164: estaba mezclada con la anterior; ahora es la pregunta de VPH ("La infección por VPH es transitoria...").
+- obstetricia-0170: la plantilla marcaba "bicoriales"; un cigoto que se divide al 8º día da gemelos monocoriales. Corregida (revisar).
