@@ -332,3 +332,4 @@ Estas 45 preguntas son de temas sin desarrollo en el temario, así que se escrib
 - obstetricia-0163: la nota del examen decía que la correcta es "embarazo ectópico"; se añadió como opción y se marcó correcta.
 - obstetricia-0164: estaba mezclada con la anterior; ahora es la pregunta de VPH ("La infección por VPH es transitoria...").
 - obstetricia-0170: la plantilla marcaba "bicoriales"; un cigoto que se divide al 8º día da gemelos monocoriales. Corregida (revisar).
+- clinica_iii-0089 (nitroglicerina con TA 80/50): la plantilla marcaba "darle otra dosis"; corregida a "suspender el tratamiento y aumentar el suero" (revisar).
