@@ -100,8 +100,14 @@
   // Se generan a partir de las preguntas que tienen sentido como tarjeta (pregunta -> respuesta correcta).
   const NO_CARD_Q = /\b(NO|EXCEPTO|FALSA|FALSO|INCORRECTA|INCORRECTO)\b/i;
   const NO_CARD_A = /anteriores|^(a|b|c|d)\)?\s*y\s*(b|c|d|e)\)?\b|^todas|^ninguna|ambas|^las dos/i;
+  // Tarjetas que solo se entienden viendo las opciones ("¿cuál de las siguientes es cierta?", "la a y la b son correctas"...):
+  // se muestran con sus opciones delante y la correcta marcada detrás.
+  const CON_OPC_Q = /siguiente|afirmaci|ciert[oa]|verdader|correct|opci[oó]n|respuesta|señal|indiqu|indica\b|marqu|elig|elij|enunciado|frase|mejor define|se ajusta/i;
+  const CON_OPC_A = /\b(son correctas|es correcta|correctas? la|son verdaderas|^la [a-e]\b|^s[oó]lo la|[a-e]\s*y\s*[a-e]\b)/i;
+  const CON_OPC_STMT = /^(respecto|en relaci[oó]n|en cuanto|con relaci[oó]n|sobre|acerca|en el |en la |en las |en los |en un |en una )[^?]*[:.]\s*$/i;
   const CARDS = BANCO.filter(q => !NO_CARD_Q.test(q.q) && !NO_CARD_A.test(q.o[q.c]) && q.o[q.c].length < 220)
-    .map(q => ({ id: q.id, a: q.a, t: q.t, front: q.q, back: q.o[q.c], e: q.e, r: q.r, g: q.g }));
+    .map(q => ({ id: q.id, a: q.a, t: q.t, front: q.q, back: q.o[q.c], e: q.e, r: q.r, g: q.g,
+      opts: CON_OPC_Q.test(q.q) || CON_OPC_A.test(q.o[q.c]) || CON_OPC_STMT.test(q.q) ? q.o : null, c: q.c }));
   const cardsDe = (id, tema) => CARDS.filter(c => c.a === id && (!tema || c.t === tema));
   const NUEVAS_DIA = 20;
 
@@ -277,8 +283,19 @@
     hs[h]++;
   }
   const MODOS_TXT = { simulacro: 'simulacros', repaso: 'repasos rápidos', fallos: 'repaso de fallos', nuevas: 'preguntas sin ver', tema: 'tests por tema', anki: 'Anki', flash: 'flashcards', diario: 'retos diarios' };
+  // Actividad por día: lo registrado y, para días anteriores al registro, lo que se deduce de los tests
+  function actividadCompleta() {
+    const act = Store.data.act || {}, out = {};
+    for (const [d, a] of Object.entries(act)) out[d] = a;
+    for (const id of Object.keys(ASIGNATURAS)) Store.subj(id).attempts.forEach(a => {
+      const d = Math.floor((a.date - new Date(a.date).getTimezoneOffset() * 6e4) / 864e5);
+      if (act[d]) return;
+      const m = ((out[d] ??= {})[id] ??= {}); m[a.mode] = (m[a.mode] || 0) + a.correct + a.wrong;
+    });
+    return out;
+  }
   function seguimiento() {
-    const ids = Object.keys(ASIGNATURAS), act = Store.data.act || {}, d0 = hoy();
+    const ids = Object.keys(ASIGNATURAS), act = actividadCompleta(), d0 = hoy();
     const suma = (desde, hasta, filtro = () => true) => {
       let n = 0;
       for (let d = desde; d <= hasta; d++) for (const [a, ms] of Object.entries(act[d] || {})) for (const [m, v] of Object.entries(ms)) if (filtro(a, m)) n += v;
@@ -412,6 +429,56 @@
     return frases.join(' ');
   }
 
+  // ---------- GRÁFICAS DEL SEGUIMIENTO (SVG propio, sin librerías) ----------
+  const diaDe = ts => Math.floor((ts - new Date(ts).getTimezoneOffset() * 6e4) / 864e5);
+  const fmtDiaN = d => { const x = new Date(d * 864e5); return `${x.getUTCDate()} ${MESES[x.getUTCMonth()].slice(0, 3)}`; };
+  function actividadDias(n = 30) {
+    const act = actividadCompleta(), d0 = hoy(), porDia = {};
+    for (const [d, asigs] of Object.entries(act)) porDia[d] = (porDia[d] || 0) + Object.values(asigs).reduce((m, ms) => m + Object.values(ms).reduce((x, y) => x + y, 0), 0);
+    return Array.from({ length: n }, (_, i) => { const d = d0 - n + 1 + i; return { d, v: porDia[d] || 0 }; });
+  }
+  function graficaActividad() {
+    const datos = actividadDias(30), W = 340, H = 150, L = 28, B = 22, T = 10, max = Math.max(5, ...datos.map(x => x.v));
+    const paso = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / paso) * paso;
+    const bw = (W - L) / datos.length, y = v => T + (H - T - B) * (1 - v / top);
+    const ticks = [0, top / 2, top];
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Preguntas y tarjetas por día en los últimos 30 días">
+      ${ticks.map(t => `<line x1="${L}" x2="${W}" y1="${y(t)}" y2="${y(t)}" class="grid"/><text x="${L - 4}" y="${y(t) + 3}" class="ax" text-anchor="end">${t}</text>`).join('')}
+      ${datos.map((x, i) => x.v ? `<rect class="bar" data-tip="${fmtDiaN(x.d)}: ${x.v}" x="${L + i * bw + 1}" y="${y(x.v)}" width="${Math.max(2, bw - 2)}" height="${y(0) - y(x.v)}" rx="2"><title>${fmtDiaN(x.d)}: ${x.v}</title></rect>` : '').join('')}
+      ${datos.map((x, i) => `<rect class="hit" data-tip="${fmtDiaN(x.d)}: ${x.v}" x="${L + i * bw}" y="${T}" width="${bw}" height="${H - T - B}"/>`).join('')}
+      ${[0, 14, 29].map(i => `<text x="${L + i * bw + bw / 2}" y="${H - 6}" class="ax" text-anchor="${i === 0 ? 'start' : i === 29 ? 'end' : 'middle'}">${i === 29 ? 'hoy' : fmtDiaN(datos[i].d)}</text>`).join('')}
+    </svg>`;
+  }
+  function graficaNotas(id) {
+    const cfg = ASIGNATURAS[id], atts = Store.subj(id).attempts.filter(a => ['simulacro', 'repaso', 'tema', 'fallos', 'nuevas'].includes(a.mode)).slice(-20);
+    if (atts.length < 2) return `<p class="muted center small chart-vacio">Haz al menos 2 tests de ${esc(cfg.nombre)} para ver tu evolución.</p>`;
+    const W = 340, H = 170, L = 28, B = 20, T = 12, R = 10;
+    const x = i => L + (W - L - R) * (atts.length === 1 ? 0.5 : i / (atts.length - 1)), y = v => T + (H - T - B) * (1 - v / 10);
+    const pts = atts.map((a, i) => `${x(i).toFixed(1)},${y(a.score).toFixed(1)}`).join(' ');
+    return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Notas de tus últimos tests de ${esc(cfg.nombre)}">
+      ${[0, 5, 10].map(t => `<line x1="${L}" x2="${W - R}" y1="${y(t)}" y2="${y(t)}" class="grid ${t === 5 ? 'aprob' : ''}"/><text x="${L - 4}" y="${y(t) + 3}" class="ax" text-anchor="end">${t}</text>`).join('')}
+      <text x="${W - R}" y="${y(5) - 4}" class="ax" text-anchor="end">aprobado</text>
+      <polyline points="${pts}" fill="none" stroke="${cfg.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      ${atts.map((a, i) => { const tip = `${MODE_NAMES[a.mode]} · ${fmtDiaN(diaDe(a.date))}: ${fmtNota(a.score)}`;
+        return `<circle cx="${x(i)}" cy="${y(a.score)}" r="${a.mode === 'simulacro' ? 5.5 : 4}" fill="${a.mode === 'simulacro' ? cfg.color : 'var(--surface)'}" stroke="${cfg.color}" stroke-width="2" class="pt"><title>${tip}</title></circle><circle cx="${x(i)}" cy="${y(a.score)}" r="12" class="hit" data-tip="${tip}"/>`; }).join('')}
+      <text x="${L}" y="${H - 4}" class="ax">más antiguo</text><text x="${W - R}" y="${H - 4}" class="ax" text-anchor="end">último</text>
+    </svg>
+    <p class="chart-ley"><span class="ley-dot fill" style="--c:${cfg.color}"></span>simulacro <span class="ley-dot" style="--c:${cfg.color}"></span>otros tests</p>`;
+  }
+  function graficaDominio() {
+    return Object.entries(ASIGNATURAS).map(([id, c]) => {
+      const d = dominio(id), pv = d.vistas / d.total * 100, pd = d.dominadas / d.total * 100;
+      return `<div class="dom-row" data-tip="${esc(c.nombre)}: ${d.vistas} vistas, ${d.dominadas} dominadas de ${d.total}"><span>${c.icono} ${c.nombre.split(' ')[0]}</span>
+        <div class="dom-bar"><i class="v" style="width:${pv}%;background:color-mix(in srgb, ${c.color} 35%, var(--surface))"></i><i class="d" style="width:${pd}%;background:${c.color}"></i></div><b>${Math.round(pd)} %</b></div>`;
+    }).join('') + `<p class="chart-ley"><span class="ley-sq" style="background:var(--muted)"></span>dominadas <span class="ley-sq light"></span>vistas</p>`;
+  }
+  function bindTips(root) {
+    root.querySelectorAll('[data-tip]').forEach(el => {
+      const show = () => { const box = el.closest('.card').querySelector('.chart-tip'); if (box) box.textContent = el.dataset.tip; };
+      el.addEventListener('mouseenter', show); el.addEventListener('click', show);
+    });
+  }
+
   // Pantalla de seguimiento personal
   function renderSeguimiento() {
     const S = seguimiento(), ids = Object.keys(ASIGNATURAS);
@@ -425,6 +492,12 @@
         <div><b>${S.semanaPrev}</b><small>semana pasada</small></div>
         <div><b>🔥 ${r.actual}</b><small>racha</small></div>
       </section>
+      <div class="card"><h3>Tu actividad</h3><p class="muted small">Preguntas y tarjetas por día, últimos 30 días</p>
+        ${graficaActividad()}<p class="chart-tip muted small center">Toca una barra para ver el día</p></div>
+      <div class="card"><h3>Evolución de tus notas</h3>
+        <div class="chips">${ids.map(id => `<button class="chip ${id === (state.segAsig || ids[0]) ? 'active' : ''}" data-sa="${id}" style="--c:${ASIGNATURAS[id].color}">${ASIGNATURAS[id].icono} ${ASIGNATURAS[id].nombre.split(' ')[0]}</button>`).join('')}</div>
+        <div id="graf-notas">${graficaNotas(state.segAsig || ids[0])}</div><p class="chart-tip muted small center">Toca un punto para ver la nota</p></div>
+      <div class="card"><h3>Temario dominado</h3><p class="muted small">Preguntas acertadas al menos 2 veces y la última bien</p>${graficaDominio()}<p class="chart-tip muted small center"></p></div>
       <div class="card"><h3>Lo que más y menos tocas</h3><p class="muted small">Preguntas y tarjetas de los últimos 14 días</p>${S.porAsig.slice().sort((a, b) => b.n14 - a.n14).map(barra).join('')}</div>
       <div class="card"><h3>Cómo vas en cada asignatura</h3>
         ${S.porAsig.map(x => { const c = ASIGNATURAS[x.id]; const tend = x.ult3 !== null && x.prev3 !== null ? (x.ult3 - x.prev3 >= 0.25 ? ' 📈' : x.ult3 - x.prev3 <= -0.25 ? ' 📉' : ' ➡️') : '';
@@ -439,6 +512,8 @@
         <p>Mejor racha: <b>${r.mejor} día${r.mejor === 1 ? "" : "s"}</b>.</p>
       </div>
       <p class="muted small center">Todo esto se calcula y se guarda solo en tu móvil.</p>`;
+    bindTips(app());
+    app().querySelectorAll('[data-sa]').forEach(b => b.onclick = () => { state.segAsig = b.dataset.sa; const y = window.scrollY; renderSeguimiento(); window.scrollTo(0, y); });
     app().querySelectorAll('[data-tt]').forEach(b => b.onclick = () => { const [id, t] = b.dataset.tt.split('|'); state.subject = id; startTest(id, 'tema', t); });
   }
 
@@ -950,8 +1025,10 @@
         ${f.anki ? `<span class="badge">${srs ? '🔁 Repaso' : '✨ Nueva'}</span>` : ''}</div>
         <div class="progress"><span style="width:${f.idx / total * 100}%"></span></div></div>
       <div class="flashcard ${f.flipped ? 'flipped' : ''}" id="fc">
-        <div class="fc-face fc-front"><span class="fc-label">Pregunta${c.t ? ' · Tema ' + esc(c.t) : ''}</span><h3>${esc(c.front)}</h3><span class="fc-hint">Toca para ver la respuesta</span></div>
-        <div class="fc-face fc-back"><span class="fc-label">Respuesta</span><p class="fc-q">${esc(c.front)}</p><h3>${esc(c.back)}</h3>
+        <div class="fc-face fc-front"><span class="fc-label">Pregunta${c.t ? ' · Tema ' + esc(c.t) : ''}</span><h3>${esc(c.front)}</h3>
+          ${c.opts ? `<ol class="fc-opts">${c.opts.map((o, i) => `<li><b>${LETRAS[i]}</b> ${esc(o)}</li>`).join('')}</ol>` : ''}<span class="fc-hint">Toca para ver la respuesta</span></div>
+        <div class="fc-face fc-back"><span class="fc-label">Respuesta</span><p class="fc-q">${esc(c.front)}</p>
+          ${c.opts ? `<ol class="fc-opts">${c.opts.map((o, i) => `<li class="${i === c.c ? 'ok-opt' : 'off-opt'}"><b>${LETRAS[i]}</b> ${esc(o)}</li>`).join('')}</ol>` : `<h3>${esc(c.back)}</h3>`}
           ${c.e ? `<p class="exp">${esc(c.e)}</p>` : ''}${c.r ? `<p class="note">⚠️ ${esc(c.r)}</p>` : ''}</div>
       </div>
       <div class="test-actions">${botones}</div>`;

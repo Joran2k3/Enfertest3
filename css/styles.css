@@ -422,3 +422,34 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .tuto-dots span { width: 8px; height: 8px; border-radius: 99px; background: var(--border); transition: width .2s; }
 .tuto-dots span.on { width: 22px; background: var(--primary); }
 .tuto-card .row .btn { flex: 1; }
+/* Tarjeta que crece con su contenido (las dos caras en la misma celda) */
+.flashcard { display: grid; min-height: 260px; }
+.flashcard.flipped { min-height: 260px; }
+.fc-face { position: relative; inset: auto; grid-area: 1 / 1; overflow: visible; min-height: 260px; }
+.fc-hint { margin-top: .4rem; }
+.fc-opts { list-style: none; display: grid; gap: .4rem; margin: .2rem 0; }
+.fc-opts li { display: flex; gap: .55rem; align-items: flex-start; padding: .5rem .65rem; border-radius: 10px; background: var(--surface-2); font-size: .93em; line-height: 1.35; }
+.fc-opts li b { flex-shrink: 0; width: 1.5rem; height: 1.5rem; border-radius: 50%; display: grid; place-items: center; background: var(--surface); font-size: .85em; }
+.fc-opts li.ok-opt { background: var(--ok-soft); color: var(--ok); font-weight: 600; outline: 2px solid var(--ok); }
+.fc-opts li.ok-opt b { background: var(--ok); color: #fff; }
+.fc-opts li.off-opt { opacity: .55; }
+
+/* ---------- Gráficas ---------- */
+.chart { width: 100%; height: auto; display: block; margin: .3rem 0; overflow: visible; }
+.chart .grid { stroke: var(--border); stroke-width: 1; }
+.chart .grid.aprob { stroke: var(--muted); stroke-dasharray: 4 4; opacity: .7; }
+.chart .ax { fill: var(--muted); font-size: 10px; font-family: inherit; }
+.chart .bar { fill: var(--primary); }
+.chart .hit { fill: transparent; cursor: pointer; }
+.chart .hit:hover + .bar, .chart .bar:hover { opacity: .8; }
+.chart-tip { min-height: 1.3em; margin-top: .2rem; }
+.chart-vacio { padding: 1.5rem 0; }
+.chart-ley { display: flex; gap: .4rem .9rem; align-items: center; justify-content: center; flex-wrap: wrap; color: var(--muted); font-size: .8em; margin-top: .3rem; }
+.ley-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--c); margin-right: -.5rem; }
+.ley-dot.fill { background: var(--c); }
+.ley-sq { display: inline-block; width: 12px; height: 8px; border-radius: 2px; margin-right: -.5rem; }
+.ley-sq.light { background: color-mix(in srgb, var(--muted) 35%, var(--surface)); }
+.dom-row { display: grid; grid-template-columns: 7.5rem 1fr 2.6rem; align-items: center; gap: .5rem; padding: .35rem 0; font-size: .9em; cursor: pointer; }
+.dom-row b { text-align: right; }
+.dom-bar { position: relative; height: 10px; background: var(--surface-2); border-radius: 99px; overflow: hidden; }
+.dom-bar i { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 99px; }
