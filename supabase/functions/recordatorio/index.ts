@@ -2,8 +2,49 @@
 // Se llama cada hora desde pg_cron (ver notificaciones.sql). Envía la notificación a quien
 // eligió esa hora (hora de España) y todavía no la ha recibido hoy. Llamarla de más no hace daño.
 // Secreto necesario en Supabase → Edge Functions → Secrets: VAPID_PRIVATE
-import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2";
+
+
+// Web Push sin dependencias (WebCrypto): VAPID (RFC 8292) + cifrado aes128gcm (RFC 8291)
+const te = new TextEncoder();
+const b64u = (buf: ArrayBuffer | Uint8Array) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const deb64u = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0));
+const concat = (...a: Uint8Array[]) => { const o = new Uint8Array(a.reduce((n, x) => n + x.length, 0)); let i = 0; for (const x of a) { o.set(x, i); i += x.length; } return o; };
+async function hkdf(salt: Uint8Array, ikm: Uint8Array, info: Uint8Array, bits: number) {
+  const k = await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info }, k, bits));
+}
+async function vapidHeader(endpoint: string, subject: string, pubB64: string, privB64: string) {
+  const pub = deb64u(pubB64);
+  const jwk = { kty: "EC", crv: "P-256", x: b64u(pub.slice(1, 33)), y: b64u(pub.slice(33, 65)), d: privB64, ext: true };
+  const key = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+  const enc = (o: unknown) => b64u(te.encode(JSON.stringify(o)));
+  const unsigned = `${enc({ typ: "JWT", alg: "ES256" })}.${enc({ aud: new URL(endpoint).origin, exp: Math.floor(Date.now() / 1000) + 3600, sub: subject })}`;
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key, te.encode(unsigned));
+  return `vapid t=${unsigned}.${b64u(sig)}, k=${pubB64}`;
+}
+async function cifrar(p256dhB64: string, authB64: string, payload: string) {
+  const ua = deb64u(p256dhB64), auth = deb64u(authB64);
+  const eph = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey("raw", eph.publicKey));
+  const uaKey = await crypto.subtle.importKey("raw", ua, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const secret = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: uaKey }, eph.privateKey, 256));
+  const ikm = await hkdf(auth, secret, concat(te.encode("WebPush: info\0"), ua, asPub), 256);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, te.encode("Content-Encoding: aes128gcm\0"), 128);
+  const nonce = await hkdf(salt, ikm, te.encode("Content-Encoding: nonce\0"), 96);
+  const k = await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["encrypt"]);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, k, concat(te.encode(payload), new Uint8Array([2]))));
+  return concat(salt, new Uint8Array([0, 0, 16, 0]), new Uint8Array([65]), asPub, ct);
+}
+async function enviarPush(sub: { endpoint: string; p256dh: string; auth: string }, payload: string, { subject, pub, priv, ttl = 3600 }: { subject: string; pub: string; priv: string; ttl?: number }) {
+  const body = await cifrar(sub.p256dh, sub.auth, payload);
+  const res = await fetch(sub.endpoint, {
+    method: "POST", body, signal: AbortSignal.timeout(10000),
+    headers: { Authorization: await vapidHeader(sub.endpoint, subject, pub, priv), "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", TTL: String(ttl), Urgency: "normal" },
+  });
+  return { status: res.status, texto: res.ok ? "" : (await res.text()).slice(0, 200) };
+}
 
 const VAPID_PUBLIC = "BGQuszMyXLY0qVgeM0LtBBjvunwkJmSicrgI6dGe8qhY5Fis8CrBL13yIg-KArSdwT1ZHylgmFUlsIbd1vfBNW8";
 const WEB = "https://joran2k3.github.io/Enfertest3/";
@@ -61,7 +102,6 @@ Deno.serve(async (req) => {
 async function enviar(req: Request) {
   if (!Deno.env.get("VAPID_PRIVATE")) return responder({ error: "Falta el secreto VAPID_PRIVATE" }, 500);
   const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-  webpush.setVapidDetails(WEB, VAPID_PUBLIC, Deno.env.get("VAPID_PRIVATE")!);
   const { dia, hora } = ahoraMadrid();
 
   let body: { test?: string } = {};
@@ -82,17 +122,17 @@ async function enviar(req: Request) {
   for (const s of subs ?? []) {
     const msg = body.test ? { title: "🔔 ¡Funciona!", body: "Así te llegará el recordatorio cada día.", url: WEB } : mensaje();
     try {
-      await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(msg), { TTL: 3600 });
-      enviadas++;
-      if (!body.test) await sb.from("suscripciones").update({ ultimo_envio: dia }).eq("endpoint", s.endpoint);
-    } catch (e) {
-      const code = (e as { statusCode?: number }).statusCode;
-      if (code === 404 || code === 410) { await sb.from("suscripciones").delete().eq("endpoint", s.endpoint); borradas++; }
-      else {
-        errores++;
-        const txt = `${code ?? ""} ${(e as { body?: string }).body ?? String(e)}`.slice(0, 300);
-        detalle.push(txt); console.error(txt);
+      const r = await enviarPush(s, JSON.stringify(msg), { subject: WEB, pub: VAPID_PUBLIC, priv: Deno.env.get("VAPID_PRIVATE")! });
+      if (r.status >= 200 && r.status < 300) {
+        enviadas++;
+        if (!body.test) await sb.from("suscripciones").update({ ultimo_envio: dia }).eq("endpoint", s.endpoint);
+      } else if (r.status === 404 || r.status === 410) {
+        await sb.from("suscripciones").delete().eq("endpoint", s.endpoint); borradas++;
+      } else {
+        errores++; detalle.push(`${r.status} ${r.texto}`); console.error(r.status, r.texto);
       }
+    } catch (e) {
+      errores++; detalle.push(String(e).slice(0, 200)); console.error(e);
     }
   }
   return responder({ dia, hora, enviadas, borradas, errores, detalle });
