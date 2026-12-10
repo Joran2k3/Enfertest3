@@ -253,12 +253,12 @@
     Store.data.unlocked = prev.concat(nuevos.map(x => x.key)); Store.save();
     if (!silencioso) nuevos.forEach((x, i) => setTimeout(() => toast(`${x.icon} <b>¡Logro desbloqueado!</b><br>${esc(x.name)}<small>${esc(x.sub)}</small>`), i * 1800));
   }
-  function toast(html) {
+  function toast(html, ms = 3200) {
     const t = document.createElement('div');
     t.className = 'toast'; t.innerHTML = html;
     document.body.appendChild(t);
     requestAnimationFrame(() => t.classList.add('show'));
-    setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, 3200);
+    setTimeout(() => { t.classList.remove('show'); setTimeout(() => t.remove(), 400); }, ms);
   }
 
   // ---------- ASISTENTE ----------
@@ -1027,8 +1027,15 @@
     const test = $('#btn-notif-test');
     if (test) test.onclick = async () => {
       test.disabled = true;
-      try { const sub = await suscripcionActual(); const r = await Ranking.pruebaPush(sub.endpoint); toast(r.enviadas ? '📨 Enviada. Debería llegarte en unos segundos' : '⚠️ No se pudo enviar'); }
-      catch { toast('⚠️ No se pudo enviar. Revisa la conexión'); }
+      const esc = t => String(t).replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+      try {
+        const sub = await suscripcionActual();
+        if (!sub) { toast('⚠️ <b>Este móvil no tiene suscripción</b><small>Desactiva y vuelve a activar las notificaciones</small>'); }
+        else {
+          const r = await Ranking.pruebaPush(sub.endpoint);
+          toast(r.enviadas ? '📨 Enviada. Debería llegarte en unos segundos' : `⚠️ <b>No se pudo enviar</b><small>${esc((r.detalle || []).join(' · ') || 'sin detalle')}</small>`, 8000);
+        }
+      } catch (e) { toast(`⚠️ <b>No se pudo enviar</b><small>${esc(e.message || e)}</small>`, 8000); }
       test.disabled = false;
     };
   }

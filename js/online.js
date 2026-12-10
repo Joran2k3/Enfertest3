@@ -73,8 +73,10 @@ window.Ranking = (() => {
   const quitarSuscripcion = endpoint => rpc('quitar_push', { p_endpoint: endpoint });
   async function pruebaPush(endpoint) {
     const res = await fetch(`${cfg.url}/functions/v1/recordatorio`, { method: 'POST', headers: { apikey: cfg.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ test: endpoint }) });
-    if (!res.ok) throw new Error('red ' + res.status);
-    return res.json();
+    let j = {};
+    try { j = await res.json(); } catch { /* sin JSON */ }
+    if (!res.ok) throw new Error(`Error ${res.status}: ${j.error || j.msg || j.message || j.code || 'sin detalle'}`);
+    return j;
   }
 
   return { online, puntos, enviar, leer, reportar, suscribir, quitarSuscripcion, pruebaPush };
