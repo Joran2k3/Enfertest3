@@ -6,6 +6,9 @@ window.ONLINE = {
   key: 'sb_publishable_0H78nVfkPBHWcN1sTAd4fQ__Xe7OYTf'    // clave publishable (pública)
 };
 
+// Clave pública para las notificaciones (la privada está solo en Supabase, como secreto VAPID_PRIVATE)
+window.VAPID_PUBLIC = 'BGQuszMyXLY0qVgeM0LtBBjvunwkJmSicrgI6dGe8qhY5Fis8CrBL13yIg-KArSdwT1ZHylgmFUlsIbd1vfBNW8';
+
 window.DIARIO = {
   preguntas: 20,          // preguntas del simulacro diario
   limite: 20 * 60,        // segundos máximos
@@ -61,5 +64,18 @@ window.Ranking = (() => {
     } catch { return false; }
   }
 
-  return { online, puntos, enviar, leer, reportar };
+  // Notificaciones diarias (tabla "suscripciones" + función "recordatorio"; ver notificaciones.sql)
+  async function rpc(fn, args) {
+    const res = await fetch(`${cfg.url}/rest/v1/rpc/${fn}`, { method: 'POST', headers: headers(), body: JSON.stringify(args) });
+    if (!res.ok) throw new Error('red ' + res.status);
+  }
+  const suscribir = (sub, hora) => { const j = sub.toJSON(); return rpc('suscribir_push', { p_endpoint: j.endpoint, p_p256dh: j.keys.p256dh, p_auth: j.keys.auth, p_hora: hora }); };
+  const quitarSuscripcion = endpoint => rpc('quitar_push', { p_endpoint: endpoint });
+  async function pruebaPush(endpoint) {
+    const res = await fetch(`${cfg.url}/functions/v1/recordatorio`, { method: 'POST', headers: { apikey: cfg.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ test: endpoint }) });
+    if (!res.ok) throw new Error('red ' + res.status);
+    return res.json();
+  }
+
+  return { online, puntos, enviar, leer, reportar, suscribir, quitarSuscripcion, pruebaPush };
 })();

@@ -941,6 +941,98 @@
     toast('🔔 <b>Recordatorio creado</b><small>Ábrelo y pulsa "Añadir" en tu calendario</small>');
   }
 
+  // ---------- NOTIFICACIONES (Web Push) ----------
+  const esIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const instalada = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const pushPosible = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && Ranking.online;
+  function claveVapid() {
+    const b = (VAPID_PUBLIC + '='.repeat((4 - VAPID_PUBLIC.length % 4) % 4)).replace(/-/g, '+').replace(/_/g, '/');
+    return Uint8Array.from(atob(b), c => c.charCodeAt(0));
+  }
+  async function suscripcionActual() {
+    const reg = await navigator.serviceWorker.ready;
+    return reg.pushManager.getSubscription();
+  }
+  async function activarNotificaciones(hora) {
+    if (Notification.permission === 'denied') {
+      toast('🔕 <b>Notificaciones bloqueadas</b><small>Actívalas en los ajustes del móvil para esta app y vuelve a intentarlo</small>'); return false;
+    }
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') { toast('🔕 <b>No se activaron</b><small>Hace falta pulsar "Permitir"</small>'); return false; }
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: claveVapid() });
+      await Ranking.suscribir(sub, hora);
+      Store.data.notif = { on: true, hora }; Store.save();
+      toast(`🔔 <b>Notificaciones activadas</b><small>Te avisaremos cada día a las ${hora}:00</small>`);
+      return true;
+    } catch (e) {
+      toast('⚠️ <b>No se pudo activar</b><small>Revisa la conexión e inténtalo otra vez</small>'); return false;
+    }
+  }
+  async function desactivarNotificaciones() {
+    try {
+      const sub = await suscripcionActual();
+      if (sub) { await Ranking.quitarSuscripcion(sub.endpoint).catch(() => {}); await sub.unsubscribe(); }
+    } catch { /* nada */ }
+    Store.data.notif = { on: false, hora: (Store.data.notif || {}).hora || 20 }; Store.save();
+    toast('🔕 Notificaciones desactivadas');
+  }
+  // Al abrir la app: si estaban activadas, renueva la suscripción en el servidor (puede cambiar con el tiempo)
+  async function refrescarNotificaciones() {
+    const n = Store.data.notif;
+    if (!n || !n.on || !pushPosible() || Notification.permission !== 'granted') return;
+    try {
+      const sub = await suscripcionActual();
+      if (sub) await Ranking.suscribir(sub, n.hora);
+      else { Store.data.notif.on = false; Store.save(); }
+    } catch { /* sin conexión: ya se hará */ }
+  }
+  function notifCardHTML() {
+    const n = Store.data.notif || { on: false, hora: 20 };
+    const horas = Array.from({ length: 17 }, (_, i) => i + 7).map(h => `<option value="${h}" ${h === n.hora ? 'selected' : ''}>${h}:00</option>`).join('');
+    const calendario = `<details class="mt"><summary class="muted">¿Prefieres una alarma en el calendario?</summary>
+        <label class="setting"><span>Hora</span><input type="time" id="rec-hora" value="${Store.data.recordatorio || '20:00'}"></label>
+        <button class="btn outline full mt" id="btn-rec">Añadir al calendario</button></details>`;
+    let cuerpo;
+    if (!pushPosible() && !(esIOS && !instalada())) {
+      cuerpo = `<p class="muted">Este navegador no admite notificaciones. Puedes crear una alarma diaria en el calendario.</p>${calendario.replace('<details class="mt">', '<details class="mt" open>')}`;
+    } else if (esIOS && !instalada()) {
+      cuerpo = `<p class="muted">En iPhone y iPad las notificaciones solo funcionan con la app en la pantalla de inicio:</p>
+        <ol class="pasos"><li>Pulsa <b>Compartir</b> <span aria-hidden="true">⬆️</span> abajo en Safari.</li><li>Elige <b>Añadir a pantalla de inicio</b>.</li><li>Abre EnferTest desde el icono y vuelve aquí.</li></ol>${calendario}`;
+    } else if (n.on) {
+      cuerpo = `<p class="muted">✅ Activadas. Te llegará un aviso cada día con lo que falta para el próximo examen.</p>
+        <label class="setting"><span>Hora</span><select id="notif-hora">${horas}</select></label>
+        <button class="btn outline full mt" id="btn-notif-test">Enviar una de prueba</button>
+        <button class="btn outline full mt" id="btn-notif-off">Desactivar</button>`;
+    } else {
+      cuerpo = `<p class="muted">Recibe un aviso al día para no perder la racha, con la cuenta atrás del próximo examen.</p>
+        <label class="setting"><span>Hora</span><select id="notif-hora">${horas}</select></label>
+        <button class="btn primary full mt" id="btn-notif-on">🔔 Activar notificaciones</button>${calendario}`;
+    }
+    return `<div class="card" id="card-notif"><h3>🔔 Recordatorio diario</h3>${cuerpo}</div>`;
+  }
+  function bindNotif() {
+    const hora = () => Number(($('#notif-hora') || {}).value || 20);
+    const rec = $('#btn-rec'); if (rec) rec.onclick = () => descargarRecordatorio($('#rec-hora').value || '20:00');
+    const on = $('#btn-notif-on');
+    if (on) on.onclick = async () => { on.disabled = true; await activarNotificaciones(hora()); renderSettings(); };
+    const off = $('#btn-notif-off');
+    if (off) off.onclick = async () => { await desactivarNotificaciones(); renderSettings(); };
+    const sel = $('#notif-hora');
+    if (sel && (Store.data.notif || {}).on) sel.onchange = async () => {
+      try { const sub = await suscripcionActual(); if (sub) await Ranking.suscribir(sub, hora()); Store.data.notif.hora = hora(); Store.save(); toast(`🔔 Ahora a las ${hora()}:00`); }
+      catch { toast('⚠️ Sin conexión, prueba otra vez'); }
+    };
+    const test = $('#btn-notif-test');
+    if (test) test.onclick = async () => {
+      test.disabled = true;
+      try { const sub = await suscripcionActual(); const r = await Ranking.pruebaPush(sub.endpoint); toast(r.enviadas ? '📨 Enviada. Debería llegarte en unos segundos' : '⚠️ No se pudo enviar'); }
+      catch { toast('⚠️ No se pudo enviar. Revisa la conexión'); }
+      test.disabled = false;
+    };
+  }
+
   // ---------- TEST ----------
   function startTest(id, mode, tema) {
     const cfg = ASIGNATURAS[id], st = Store.subj(id).q;
@@ -1563,12 +1655,7 @@
   function renderSettings() {
     const s = Store.data.settings;
     app().innerHTML = `
-      <div class="card">
-        <h3>🔔 Recordatorio diario</h3>
-        <p class="muted">Crea una alarma diaria en el calendario de tu móvil para no perder la racha.</p>
-        <label class="setting"><span>Hora</span><input type="time" id="rec-hora" value="${Store.data.recordatorio || '20:00'}"></label>
-        <button class="btn outline full mt" id="btn-rec">Añadir al calendario</button>
-      </div>
+      ${notifCardHTML()}
       <div class="card">
         <h3>Ayuda</h3>
         <p class="muted">Cómo funciona la app y sus modos: tests, flashcards, Anki, reto diario, logros…</p>
@@ -1591,7 +1678,7 @@
       <p class="muted center">EnferTest 3º · ${BANCO.length} preguntas</p>`;
     $('#btn-a11y').onclick = openPanel;
     $('#btn-tuto').onclick = abrirTutorial;
-    $('#btn-rec').onclick = () => descargarRecordatorio($('#rec-hora').value || '20:00');
+    bindNotif();
     $('#btn-export').onclick = async () => {
       Store.save();
       const fecha = new Date().toISOString().slice(0, 10);
@@ -1748,6 +1835,7 @@
     if (!Store.data.tutorialVisto) setTimeout(abrirTutorial, 300);
     else setTimeout(comprobarReto, 300);
     setTimeout(enviarReportesPendientes, 3000);
+    setTimeout(refrescarNotificaciones, 4000);
     $('#btn-back').onclick = back;
     $('#btn-a11y-top').onclick = openPanel;
     document.querySelectorAll('.nav-btn').forEach(b => b.onclick = async () => {

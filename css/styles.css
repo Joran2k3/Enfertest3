@@ -486,3 +486,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .seg.sm button { padding: .35rem .6rem; font-size: .82em; }
 .review.bien { border-left: 4px solid var(--ok); }
 .setting input[type=time] { padding: .35rem .5rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font: inherit; }
+
+/* Notificaciones */
+ol.pasos { margin: .5rem 0 0 1.2rem; padding: 0; line-height: 1.6; }
+#card-notif details summary { cursor: pointer; margin-top: .4rem; }
+#card-notif select { font: inherit; padding: .35rem .5rem; border-radius: 8px; border: 1px solid var(--border); background: var(--surface); color: inherit; }
